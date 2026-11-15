@@ -59,7 +59,7 @@ This is a personal fork (`自用` branch). The baseline for self-hosted versions
 - The user decides whether and how much to bump the enhancement number; there is no fixed step. A pure upstream release integration may retain the enhancement number when approved. Never reset it when moving to a new upstream release, and ask when unsure. At publication, `internal/build/VERSION` and the full git tag must match; an uncommitted integration may update VERSION without creating a tag.
 - `internal/build/VERSION` must contain only the plain version string (no comments) — it is parsed by semver after TrimSpace.
 - When a new upstream release is published, follow the upgrade flow in `DIFF.md` §5: rebase self-hosted features onto the new release, review overlapping features (upstream #2180/#2156 overlap with Key Pool auto-disable and channel cooldown), then update version/tag/image and refresh `DIFF.md`.
-- Current working integration: `v1.0.0-rc.4+azusa.v0.6.12` (official tag `v1.0.0-rc.4@82442778`; see `DIFF.md` §2.10). This integration is not committed or published. Last published version remains `v1.0.0-beta12+azusa.v0.6.12`; its tag and images are unchanged until separately authorized publication.
+- Current working integration: `v1.0.0-rc.4+azusa.v0.6.12` (official tag `v1.0.0-rc.4@82442778`; see `DIFF.md` §2.10). Integration is committed as `35245033`. The user authorized publication with the same enhancement number: matching git tag, normal push, and `docker-selfhosted.yml` linux/amd64 image publication (version tag and `latest`). Check the corresponding Actions run for build success; deployment is not authorized. Previous published version: `v1.0.0-beta12+azusa.v0.6.12`.
 
 ## Project Overview
 
