@@ -634,7 +634,7 @@ export function ChannelsAPIKeyManagementDialog({ open, onOpenChange, onChannelCh
           </div>
         </div>
 
-        <DialogFooter className='flex shrink-0 items-center justify-between sm:justify-between'>
+        <DialogFooter align='between' className='items-center'>
           <div className='text-muted-foreground text-xs'>
             {isPending ? t('channels.dialogs.keyManagement.processing') : t('channels.dialogs.keyManagement.footerHint')}
           </div>

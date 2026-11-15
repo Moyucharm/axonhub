@@ -8,14 +8,23 @@
 
 | 项目 | 值 |
 |---|---|
-| 本分支 | `自用`（从 `a6f04afb` 合并 beta12 正式 tag，保留自用历史） |
+| 本分支 | `自用`（从 `008ca08e` 整合 rc.4 正式 tag；工作树合并已解决，尚未提交） |
 | 官方仓库 | `https://github.com/looplj/axonhub.git` |
-| 对比基准 | 官方最新发行 tag `v1.0.0-beta12`（`2b1a0f93`，2026-11-02） |
-| 当前发行基线提交 | `2b1a0f93` chore(deps): bump github.com/kaptinlin/jsonrepair in / (#2819) |
+| 对比基准 | 官方发行 tag `v1.0.0-rc.4`（`82442778`，2026-11-12） |
+| 当前整合基线提交 | `82442778` fix(codex): allow HTTP model catalogs for local providers (#2994) |
 | 上次 unstable 例外 | `upstream-tmp/unstable`（`a037c0bf`，2026-08-27；其后 62 个提交现已由 beta8～beta10 正式发行覆盖） |
-| 本分支版本号 | `v1.0.0-beta12+azusa.v0.6.12`（同名 git tag；镜像构建结果以自用 workflow 为准） |
+| 工作树版本号 | `v1.0.0-rc.4+azusa.v0.6.12`（只更新官方基线，增强号保留；尚无同名 tag、镜像或部署） |
+| 上次已发布版本 | `v1.0.0-beta12+azusa.v0.6.12`（原 tag 保持不变） |
 
-### 本次发版 `v1.0.0-beta12+azusa.v0.6.12`：CPA 自动刷新与自动操作解耦
+### 当前整合 `v1.0.0-rc.4+azusa.v0.6.12`：跟进 rc.4 正式发行
+
+- 只合并 `v1.0.0-rc.4@82442778`，覆盖 beta12 之后的 115 个正式发行提交；不跟进之后的 unstable。
+- 采用插件系统、新版导航/设置、桌面源码、额度与协议修复；保留 CPA、Key Pool CAS、渠道冷却、Codex 模拟、价格分级匹配和已有削减策略，详见 §2.10。
+- Radix 弹层统一为 `react-dismissable-layer@1.2.1`，新增实际安装路径单实例回归，消除 beta12 菜单→弹窗的多实例根因；浏览器反复开关实测未执行。
+- 根模块、llm 与桌面模块测试通过；前端 514 通过、1 跳过；完整前端类型检查仍有 193 条诊断，同依赖下合并前为 198，按文件与 TS 错误码无新增。
+- 仅修改工作树与 VERSION；未提交、未打 tag、未推送、未构建/发布镜像、未部署，未操作生产数据库或重启服务。
+
+### 上次发版 `v1.0.0-beta12+azusa.v0.6.12`：CPA 自动刷新与自动操作解耦
 
 - 自动刷新统一采集凭证基础信息、额度及重置卡信息；凭证自动管理与自动使用重置卡分别依赖自动刷新，互不依赖。前后端配置归一化，旧的无效开关组合不会自动执行写操作。
 - 自动操作仅消费本轮成功刷新结果；先使用重置卡，再根据更新后的额度决定启停。重置结果不确定或重置后刷新失败时，不使用旧额度授权启停。
@@ -187,6 +196,21 @@ git diff upstream/v1.0.0-beta12 自用 --stat
 - **验证**：根模块 `go test ./...` 与 `cd llm && go test ./...` 全通过；前端 449 通过、1 跳过、0 失败。新增设置/Vertex/GraphQL 实际操作与 Pool 重试优先级回归通过。完整前端类型检查仍有错误：同依赖下升级前 HEAD 为 215，本次为 192，按文件与 TS 错误码计数无新增；未运行构建、lint、浏览器 E2E 或部署。
 
 决策与代价详见 [beta12 正式发行对齐与自用增量保护](.agents/notes/implemented/process/2026-11-03-beta12-release-integration.md)。
+
+### 2.10 2026-11-15 对齐官方 v1.0.0-rc.4（未提交整合）
+
+**来源**：正式 tag `v1.0.0-rc.4@824427782241086f3a3632c5e451cdfd0d62c819`。从 `自用@008ca08e` 使用 `git merge --no-commit --no-ff` 整合；共同基线为 beta12，吸收 115 个提交、858 个上游变更文件，39 个原始冲突文件均已解决。增强号按本次批准方案保留 `0.6.12`。**用户只授权合并和验证，不授权提交、tag、push、发布、部署或生产迁移。**
+
+- **插件与凭证并发**：保留自用 CAS/批量管理/运行态，插件凭证事件在成功 CAS 且外层事务提交后按新旧快照差异发布；回滚、CAS 失败重试与无变化批次不重复发事件。自用及普通密钥管理 GraphQL 入口显式要求 `write_channels`，防止只读插件通过密钥导出/测试等绕过字段级凭证保护。
+- **请求与路由**：采用上游请求级设置快照、插件 hooks、额度 backpressure 最后回退、HTTP/2 重试和终态持久化；保留 Key Pool 总请求数、已尝试 Key 集合、冷却过滤、Codex 模拟顺序、Stream/StreamOptions 镜像及既有流终止保护。新增回归确认普通与负载均衡额度回退都不重新引入冷却渠道。
+- **CPA 与目录**：FX 保留 CPA 调度及 usage stream；GraphQL schema helper 同时注入 CPA/Plugin，共享事务 helper 豁免 CPA 创建/更新/刷新/开关/重置等网络操作。模型目录按上游改为按需短 TTL，删除不再存在的 Catalog 周期任务注册，不能把旧 Catalog 与 CPA 生命周期函数整体照搬。
+- **前端**：采用新版导航与分区设置，在管理/网关组补回 CPA；吸收模型别名预览、Antigravity URL 选择及共享 footer，保留自用 URL 归一化、Pool→single 确认、Key Pool 面板与自动处置配置。关闭后的行清理由可取消 effect 负责，避免旧 timeout 清理新弹窗。
+- **价格**：汇率同时应用于精确匹配、分级借价、手动采用、批量匹配及新增卡片；继续保护手动来源、借价提示和旧 schedule 清理。新增执行实际价格 helper 与更新闭包的回归，不只检查 UI 字符串。
+- **依赖和生成**：pnpm 10.34.5 重算 lock 并通过冻结安装；保留 workspace overrides/allowBuilds。Ent/GraphQL 重新生成，同时包含 CPA、Plugin/PluginStorage、Trace.last_request_at 与 DeepSeek quota enum，路由树保留 /cpa。重复生成校验稳定。
+- **削减与发布**：广告渠道、Zen 及旧 disabled-keys 弹窗不恢复，兼容迁移保持；README 无推广，官方 Docker Hub/unstable workflow 不恢复。官方 Release 的 frontend/goreleaser/desktop 及独立 desktop-release 的 build/notes 都保留或补齐 upstream-owner 守卫。5174/strictPort、air 和自用 Docker workflow 不变。
+- **验证限制**：未运行 lint/build 或桌面打包，也未操作桌面/浏览器。完整前端类型检查有既存错误；仅本次本地差异的 whitespace 检查通过，完整发行差异含上游原样设计技能打包 JS 的 3 处尾随空白，未改写其内嵌字符串。
+
+决策记录：[rc.4 正式发行整合与自用功能保护](.agents/notes/implemented/process/2026-11-15-rc4-release-integration.md)。正式提交前 `git log` 的分支比较仍指旧 HEAD，当前整合用 `git diff HEAD` 与 `MERGE_HEAD` 审核。
 
 ## 3. 自用修改 — 小修改
 
@@ -395,9 +419,13 @@ git diff upstream/v1.0.0-beta12 自用 --stat
 - **不改动**：渠道可见范围（`read_channels` 仍可读全部渠道，见上游 #2565）以及代理、覆盖规则的显示保持上游原样。
 - 回归测试：`internal/server/gql/admin_graphql_apikey_execution_visibility_test.go`。
 
-## 4. 官方差异 — 相对官方最新发行 tag v1.0.0-beta12
+## 4. 官方差异 — 相对官方发行 tag v1.0.0-rc.4
 
-本次以 `自用@a6f04afb` 整合官方 `v1.0.0-beta12@2b1a0f93` 的 141 个已发行提交，取舍见 2.9 节，完整清单见附录 D。所有自用功能与削减约束继续有效；上游关于 System One 类型限制、渠道表格横向滚动和历史广告枚举的测试按自用契约调整，而不为通过测试恢复被删内容。本次发布以同名 git tag 标识，通过自用 Docker workflow 编译并推送 GHCR；构建是否成功以对应 Actions run 为准。
+本次从 `自用@008ca08e` 整合 rc.4，取舍见 §2.10，115 个正式发行提交见附录 E。当前是未提交工作树，不能把 HEAD 已包含 rc.4 或已发布作为事实。版本与自用能力保护以本节和 §2.10 为准。
+
+以下 beta12/beta11/beta10 为历史记录，不代表当前整合目标。
+
+beta12 记录：当时以 `自用@a6f04afb` 整合官方 `v1.0.0-beta12@2b1a0f93` 的 141 个已发行提交，取舍见 2.9 节，完整清单见附录 D。所有自用功能与削减约束继续有效；上游关于 System One 类型限制、渠道表格横向滚动和历史广告枚举的测试按自用契约调整，而不为通过测试恢复被删内容。本次发布以同名 git tag 标识，通过自用 Docker workflow 编译并推送 GHCR；构建是否成功以对应 Actions run 为准。
 
 以下 beta11/beta10 内容为历史升级记录，不代表当前基线。
 
@@ -438,9 +466,10 @@ beta10 记录：本次合并前 `自用` HEAD 为 `14f27870`。官方 `v1.0.0-be
 - **基准版本**：始终为上游仓库**最新发行版（release tag）**的版本号，以发行版代码为主。
 - **未发行代码**：官方 `unstable` 上超出最新发行版的提交**忽略**（不合并、不作为基准、不计入差异清单重点），除非用户明确要求跟进。
 - **增强部分**：`azusa.v0.x` 为 build metadata（SemVer 规范中不参与版本比较），保证官方发布新版本时更新检查始终正确。
-- **递增规则**：自用更新时递增增强号（`azusa.v<主>.<次>.<修订>`），**递增幅度由用户根据更新情况决定**，没有固定步长；同步更新 `internal/build/VERSION` 与 git tag。不确定时先问用户。
-- **跨官方版本（2026-10-09 定）**：跟进新的官方发行版时，增强号**不归零**，在原数字上继续递增。
-- **当前状态**：`2026-11-09` 发布版本 `v1.0.0-beta12+azusa.v0.6.12`，按用户要求自用版本末尾数字 +1；基线仍为正式发行 `v1.0.0-beta12@2b1a0f93`。本次包含 CPA Antigravity 独立额度组与窗口优先修复（`1b24212a`）、自动刷新与自动操作解耦及批次连接复用（`2ed1abe8`）。VERSION 与同名 git tag 对齐；推送自用分支和 tag 后通过 `docker-selfhosted.yml` 编译并推送 `ghcr.io/moyucharm/axonhub:v1.0.0-beta12_azusa.v0.6.12` 及 `latest`，构建结果以 GitHub Actions 为准。仅发版与镜像发布，不部署、不操作生产数据库；升级前需备份数据库，旧 Zen 渠道迁移保持 v0.6.11 行为。
+- **递增规则**：自用功能/修复发版的增强号及幅度由用户决定，没有固定步长；纯跟进官方发行且没有新增自用功能时，可以保留增强号（2026-11-15 本次方案）。正式发布时 VERSION 与完整同名 git tag 对齐；未提交整合可先更新 VERSION，不据此自动创建 tag。
+- **跨官方版本（2026-10-09 定，2026-11-15 补充）**：增强号**不归零**；可按用户批准保留或继续递增。完整版本已因官方部分改变，Docker 新版本标签不冲突，SemVer 忽略 `+azusa` 元数据。
+- **当前工作树**：`v1.0.0-rc.4+azusa.v0.6.12`，合并已整合但未提交或发布。上次已发布状态保留如下。
+- **上次发布状态**：`2026-11-09` 发布版本 `v1.0.0-beta12+azusa.v0.6.12`，按用户要求自用版本末尾数字 +1；基线仍为正式发行 `v1.0.0-beta12@2b1a0f93`。本次包含 CPA Antigravity 独立额度组与窗口优先修复（`1b24212a`）、自动刷新与自动操作解耦及批次连接复用（`2ed1abe8`）。VERSION 与同名 git tag 对齐；推送自用分支和 tag 后通过 `docker-selfhosted.yml` 编译并推送 `ghcr.io/moyucharm/axonhub:v1.0.0-beta12_azusa.v0.6.12` 及 `latest`，构建结果以 GitHub Actions 为准。仅发版与镜像发布，不部署、不操作生产数据库；升级前需备份数据库，旧 Zen 渠道迁移保持 v0.6.11 行为。
 
 ### 官方新发行版发布时的升级流程
 
@@ -763,4 +792,126 @@ ca2809c9 fix(gemini): map blocked finish reasons to content_filter (#2826)
 5c5da019 chore(deps): bump github.com/aws/aws-sdk-go-v2/credentials in / (#2817)
 aa3a265d fix(gemini): accept GenerateContent field aliases (#2798)
 2b1a0f93 chore(deps): bump github.com/kaptinlin/jsonrepair in / (#2819)
+```
+
+## 附录 E：rc.4 正式发行对齐提交（`v1.0.0-beta12..v1.0.0-rc.4`，115 个）
+
+> 仅包含固定正式 tag 的范围，不包含后续 unstable。当前为未提交合并，决策见 §2.10。
+
+```
+03ffac6f feat(channels): apply an exchange rate when filling prices from the model library (#2662)
+14605b66 chore(deps-dev): bump typescript-eslint in /frontend (#2840)
+c12f9486 chore(deps): bump @xyflow/react from 12.10.1 to 12.12.0 in /frontend (#2841)
+6c68a7a1 chore(deps): bump framer-motion from 11.18.2 to 14.9.0 in /frontend (#2842)
+4e02d64b chore(deps): bump @radix-ui/react-switch in /frontend (#2844)
+f485fc66 chore(deps): bump github.com/openai/openai-go/v3 (#2845)
+0539e858 chore(deps): bump github.com/aws/aws-sdk-go-v2/config in / (#2846)
+56f36e68 chore(deps): bump github.com/dlclark/regexp2/v2 in / (#2849)
+0f44e240 chore(deps): bump github.com/samber/lo in / (#2850)
+1cf47c93 fix(safeguards): use short IDs for primary reviewer tool calls (#2853)
+2e7eb14b fix(aisdk): keep tool call ID across index-only stream deltas (#2852)
+623e866e chore(deps): bump github.com/aws/aws-sdk-go-v2/service/s3 in / (#2848)
+8a9df522 chore(deps): bump streamdown from 1.6.11 to 2.7.1 in /frontend (#2843)
+e1feaaf8 chore(deps): group routine updates on a weekly schedule
+29267ce5 chore(deps): apply pending dependabot upgrades
+3294d852 chore(deps-dev): bump @vitejs/plugin-react in /frontend (#2891)
+eddc6c8a chore(deps): bump shiki from 3.23.0 to 4.5.0 in /frontend (#2890)
+f7af0bfb chore(deps): bump react-i18next from 15.7.4 to 17.1.10 in /frontend (#2888)
+01d43287 chore(deps-dev): bump knip from 5.87.0 to 6.44.1 in /frontend (#2887)
+bb1d00ae chore(deps): bump the npm-minor-patch group across 1 directory with 41 updates (#2886)
+d1395b26 chore(deps): bump the shared-go-modules group across 3 directories with 18 updates (#2889)
+a5e49d01 fix(openai): map reasoning_text from Copilot chat completions to reasoning (#2894)
+a95d2247 fix(anthropic): map content_filter finish reason to refusal stop reason (#2892)
+4d5cf665 fix(anthropic): map refusal and pause_turn stop reasons in streaming outbound (#2884)
+831c95d7 ci: run frontend/backend checks only when relevant files change (#2897)
+69f39b8d fix(responses): prefer transport family when selecting endpoints (#2881)
+bf21e8cf fix(channels): update Anthropic default models away from retiring Claude 4.5 (#2902)
+f85d7173 docs: introduce plugin system solution (#2896)
+ef983306 feat(plugins): add plugin management and sandboxed UI pages (#2903)
+e2759aad fix(openai): record streamed usage emitted before the finish chunk (#2705)
+0fa12b22 fix(stream): key terminal usage on real counts, not on chunk shape (#2696)
+98b8195e fix(responses): preserve Anthropic non-strict tool defaults (#2904)
+b7b430de fix(ollama): keep tool calls that arrive in separate stream chunks (#2851)
+a096e373 feat(models): show priority and weight in association previews (#2857)
+52727fd5 feat(orchestrator): add matching functions to override conditions (#2901)
+d48c4473 perf(requests): cache missing system settings and skip payload re-reads (#2900)
+c22397c3 fix(codex): expose image models missing from catalog (#2911)
+e51fa198 fix(quota): ignore expired reset credits when picking the next expiry (#2909)
+a7bea8b2 feat(plugins): deliver gateway events to JS plugins (#2912)
+ce0e1325 fix(quota): allow redeeming Codex reset credits before they expire (#2908)
+6c5cfe6e feat(plugins): run plugin requests under a dedicated Plugin principal (#2917)
+7471d681 docs(frontend): show a plain boolean condition in the override placeholder (#2915)
+7b1e06cc feat(antigravity): support selecting Google base URLs in channel settings (#2914)
+479f700c fix(responses): map content_filter and cancelled finish reasons in non-streaming responses (#2907)
+294045da feat(plugins): inject system styles to plugin ui (#2918)
+7f961ddb refactor(frontend): reorganize navigation and settings pages (#2919)
+a44a44b2 feat(plugins): proxy outbound HTTP through owner-granted network rules (#2923)
+38dac947 fix(frontend): unify dialog footer layout and touch targets (#2925)
+47c8323d fix(oidc): bind UserInfo email verification to its email
+dbdb38c8 feat(plugins): add marketplace and scoped request hooks (#2926)
+6e20f52d fix(override): set every element a query path matches (#2924)
+f17e5aba fix(anthropic): normalize tool use IDs in responses (#2928)
+780259f9 fix: wrap token stats card title at narrow widths (#2929)
+70a9f084 feat(plugins): add string-list config and publish Jev Guard (#2930)
+adee9c00 feat(plugins): add app header slot (#2931)
+4b1d0ad8 chore: sync model developers data (#2933)
+92409082 feat(plugins): optimize the pack cmd develop experience (#2934)
+423e14dd feat(plugins): register request-live plugin (#2935)
+7d3a5191 feat: add opt-in pprof listener & optimize the memory footprint from catalot (#2936)
+984394c0 fix(provider): retry storms, headerless 429 cooldown, error mapping and log noise (#2609)
+c4cdae94 fix(frontend): use catalog IDs for OpenRouter and AiHubMix channel defaults (#2921)
+1bc54370 feat(traces): sort traces by last request time (#2932)
+fd9357e5 fix(llm): tolerate object-shaped usage cost in unified Usage (#2877)
+4eebba5f refactor(orchestrator): snapshot system settings once per request (#2937)
+e115a216 refactor(orchestrator): fetch channel metrics once per load-balancer candidate (#2938)
+5831a046 fix(gemini): map LANGUAGE finish reason to content_filter (#2939)
+55a8eae7 chore(deps): bump github.com/openai/openai-go/v3 (#2940)
+e1b488e3 chore(deps): bump docker/login-action (#2941)
+2c87ffae chore(deps): bump react-day-picker from 9.7.0 to 10.0.2 in /frontend (#2948)
+c66be55b chore(deps): bump the npm-minor-patch group across 1 directory with 16 updates (#2950)
+4af420ca refactor(orchestrator): drive stream pass-through through the transform chain (#2951)
+bbcb9f31 docs: point docker badge to the published image on Docker Hub (#2949)
+3db34375 chore(deps-dev): bump @eslint/js from 9.39.4 to 9.39.5 in /frontend (#2947)
+b59d9fce chore(deps-dev): bump eslint-plugin-react-hooks in /frontend (#2946)
+3a14ce8e chore(deps): bump the shared-go-modules group across 2 directories with 8 updates (#2945)
+3be08c28 refactor(orchestrator): collect stream tail in OutboundPersistentStream.Close (#2952)
+c94b267a chore(deps-dev): bump @trivago/prettier-plugin-sort-imports in /frontend (#2944)
+b8b0787c chore(deps): bump dorny/paths-filter from 3 to 4 (#2942)
+16329952 perf(orchestrator): consolidate persistence and eliminate update readbacks (#2954)
+986e56b6 fix(anthropic): map model_context_window_exceeded stop reason to length (#2955)
+d2935453 fix(frontend): avoid unnecessary permission checks in project pages (#2957)
+f544bbd5 fix(responses): preserve tool output names without call IDs (#2960)
+16084817 feat: introduce axonhub desktop (#2959)
+6aae863c chore(deps): bump the npm-minor-patch group across 1 directory with 11 updates (#2963)
+b9eb80f9 chore(deps-dev): bump globals from 16.5.0 to 17.14.0 in /frontend (#2965)
+4b3e2287 chore(deps-dev): bump lint-staged from 15.5.2 to 17.6.0 in /frontend (#2964)
+f4051142 chore(deps): bump @hookform/resolvers from 6.0.2 to 7.0.3 in /frontend (#2969)
+3db55064 fix(plugin): stop syncing extracted plugin files (#2966)
+4ef113b9 chore(deps): bump the shared-go-modules group across 2 directories with 9 updates (#2968)
+1e2b8a7b chore(deps-dev): bump eslint from 9.39.4 to 10.14.0 in /frontend (#2967)
+ac83a599 docs: update demo URL and OpenRouter model information (#2971)
+19a0984f feat(channels): preview model aliases and expose alias settings (#2859)
+59bb6734 fix(gemini): keep JSON Schema $ref in tool results as text (#2972)
+8529df6a feat(quota): retry backpressure sticky-only channels after preferred channels fail (#2974)
+7def6e43 ci: reuse the frontend build and publish a download table (#2975)
+35d3c27f feat: support display DeepSeek usage quota (#2973)
+31d685ae fix(auth): keep the OIDC callback from redirecting on 401 (#2977)
+8f6b98c7 fix(plugins): let sandboxed plugin UI bypass credentialed CORS (#2979)
+8c677814 feat(desktop): manage keys, channels, and models from the panel (#2980)
+d8455a8d fix(orchestrator): retry upstream HTTP/2 stream resets and GOAWAY (#2910)
+84533aba fix(gemini): count toolUsePromptTokenCount in prompt usage (#2906)
+04aab1e6 perf(trace): cache request trace and thread identity (#2981)
+e70fb2a2 fix(plugins): let plugin pages copy and save what they show (#2982)
+c42d57de fix(build): build release images with Go 1.27.4 (#2983)
+20970e0c feat(requests): configurable metric colours and a total-throughput line (#2883)
+2c3f67a3 perf(model): cache model lookups for routing and price fallback (#2984)
+4369a606 feat(quota): let Claude channels redeem a chosen reset credit (#2985)
+029e1eda fix(channel): return an error when no API key is available (#2913) (#2986)
+37dc356f chore(plugins): add day card to registry (#2987)
+01d3aa9e fix(codex): allow HTTP model catalogs for local providers (#2989)
+e3a2b844 docs: add Infistar sponsor to multilingual READMEs
+59341e86 Revert "fix(codex): allow HTTP model catalogs for local providers (#2989)" (#2990)
+23893b15 fix(plugins): use nanoid for IDs on insecure HTTP origins (#2992)
+6770e520 refactor(request): persist response headers with terminal update (#2993)
+82442778 fix(codex): allow HTTP model catalogs for local providers (#2994)
 ```

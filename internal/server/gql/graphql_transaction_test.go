@@ -7,6 +7,8 @@ import (
 
 	"github.com/99designs/gqlgen/client"
 	"github.com/stretchr/testify/require"
+	"github.com/vektah/gqlparser/v2/ast"
+	"github.com/vektah/gqlparser/v2/parser"
 
 	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/ent"
@@ -143,4 +145,20 @@ func bulkImportChannelInput(name, modelID string) map[string]any {
 		"supportedModels":  []string{modelID},
 		"defaultTestModel": modelID,
 	}
+}
+
+func TestCPANetworkMutationsSkipOuterTransactionThroughAliases(t *testing.T) {
+	for _, field := range []string{
+		"createCPAInstance", "updateCPAInstance", "refreshCPAInstance", "refreshCPACredential",
+		"toggleCPACredential", "resetCPACredentialCooldown", "resetCPACodexCredential", "resetCPAClaudeCredential",
+	} {
+		t.Run(field, func(t *testing.T) {
+			doc, err := parser.ParseQuery(&ast.Source{Input: "mutation CustomName { renamed: " + field + " }"})
+			require.NoError(t, err)
+			require.True(t, skipGraphqlTransaction(doc.Operations[0]))
+		})
+	}
+	doc, err := parser.ParseQuery(&ast.Source{Input: "mutation { deleteCPAInstance }"})
+	require.NoError(t, err)
+	require.False(t, skipGraphqlTransaction(doc.Operations[0]), "database-only mutations keep transactions")
 }

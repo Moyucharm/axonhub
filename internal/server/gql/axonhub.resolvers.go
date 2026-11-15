@@ -477,6 +477,9 @@ func (r *mutationResolver) BulkUpdateChannelOrdering(ctx context.Context, input 
 
 // DisableChannelAPIKey is the resolver for the disableChannelAPIKey field.
 func (r *mutationResolver) DisableChannelAPIKey(ctx context.Context, channelID objects.GUID, key string) (bool, error) {
+	if err := authz.RequireScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return false, err
+	}
 	if err := r.channelService.DisableAPIKey(ctx, channelID.ID, key, 0, "Manually disabled by user"); err != nil {
 		return false, fmt.Errorf("failed to disable channel API key: %w", err)
 	}
@@ -486,6 +489,9 @@ func (r *mutationResolver) DisableChannelAPIKey(ctx context.Context, channelID o
 
 // DisableSelectedChannelAPIKeys is the resolver for the disableSelectedChannelAPIKeys field.
 func (r *mutationResolver) DisableSelectedChannelAPIKeys(ctx context.Context, channelID objects.GUID, keys []string) (bool, error) {
+	if err := authz.RequireScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return false, err
+	}
 	if err := r.channelService.DisableSelectedAPIKeys(ctx, channelID.ID, keys); err != nil {
 		return false, fmt.Errorf("failed to disable selected channel API keys: %w", err)
 	}
@@ -495,6 +501,9 @@ func (r *mutationResolver) DisableSelectedChannelAPIKeys(ctx context.Context, ch
 
 // EnableChannelAPIKey is the resolver for the enableChannelAPIKey field.
 func (r *mutationResolver) EnableChannelAPIKey(ctx context.Context, channelID objects.GUID, key string) (bool, error) {
+	if err := authz.RequireScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return false, err
+	}
 	if err := r.channelService.EnableAPIKey(ctx, channelID.ID, key); err != nil {
 		return false, fmt.Errorf("failed to enable channel API key: %w", err)
 	}
@@ -504,6 +513,9 @@ func (r *mutationResolver) EnableChannelAPIKey(ctx context.Context, channelID ob
 
 // EnableAllChannelAPIKeys is the resolver for the enableAllChannelAPIKeys field.
 func (r *mutationResolver) EnableAllChannelAPIKeys(ctx context.Context, channelID objects.GUID) (bool, error) {
+	if err := authz.RequireScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return false, err
+	}
 	if err := r.channelService.EnableAllAPIKeys(ctx, channelID.ID); err != nil {
 		return false, fmt.Errorf("failed to enable all channel API keys: %w", err)
 	}
@@ -513,6 +525,9 @@ func (r *mutationResolver) EnableAllChannelAPIKeys(ctx context.Context, channelI
 
 // EnableSelectedChannelAPIKeys is the resolver for the enableSelectedChannelAPIKeys field.
 func (r *mutationResolver) EnableSelectedChannelAPIKeys(ctx context.Context, channelID objects.GUID, keys []string) (bool, error) {
+	if err := authz.RequireScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return false, err
+	}
 	if err := r.channelService.EnableSelectedAPIKeys(ctx, channelID.ID, keys); err != nil {
 		return false, fmt.Errorf("failed to enable selected channel API keys: %w", err)
 	}
@@ -522,6 +537,9 @@ func (r *mutationResolver) EnableSelectedChannelAPIKeys(ctx context.Context, cha
 
 // DeleteDisabledChannelAPIKeys is the resolver for the deleteDisabledChannelAPIKeys field.
 func (r *mutationResolver) DeleteDisabledChannelAPIKeys(ctx context.Context, channelID objects.GUID, keys []string) (*biz.DeleteDisabledAPIKeysResult, error) {
+	if err := authz.RequireScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return nil, err
+	}
 	result, err := r.channelService.DeleteDisabledAPIKeys(ctx, channelID.ID, keys)
 	if err != nil {
 		return nil, fmt.Errorf("failed to delete disabled channel API keys: %w", err)
@@ -532,6 +550,9 @@ func (r *mutationResolver) DeleteDisabledChannelAPIKeys(ctx context.Context, cha
 
 // ImportChannelAPIKeys is the resolver for the importChannelAPIKeys field.
 func (r *mutationResolver) ImportChannelAPIKeys(ctx context.Context, channelID objects.GUID, text string) (*biz.ImportChannelAPIKeysResult, error) {
+	if err := authz.RequireScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return nil, err
+	}
 	result, err := r.channelService.ImportChannelAPIKeys(ctx, channelID.ID, text)
 	if err != nil {
 		return nil, fmt.Errorf("failed to import channel API keys: %w", err)
@@ -541,6 +562,9 @@ func (r *mutationResolver) ImportChannelAPIKeys(ctx context.Context, channelID o
 
 // ExportChannelAPIKeys is the resolver for the exportChannelAPIKeys field.
 func (r *mutationResolver) ExportChannelAPIKeys(ctx context.Context, channelID objects.GUID, status biz.ExportChannelAPIKeyStatus) (string, error) {
+	if err := authz.RequireScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return "", err
+	}
 	text, err := r.channelService.ExportChannelAPIKeys(ctx, channelID.ID, status)
 	if err != nil {
 		return "", fmt.Errorf("failed to export channel API keys: %w", err)
@@ -550,6 +574,9 @@ func (r *mutationResolver) ExportChannelAPIKeys(ctx context.Context, channelID o
 
 // RemoveChannelAPIKeys is the resolver for the removeChannelAPIKeys field.
 func (r *mutationResolver) RemoveChannelAPIKeys(ctx context.Context, channelID objects.GUID, keys []string) (*biz.DeleteDisabledAPIKeysResult, error) {
+	if err := authz.RequireScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return nil, err
+	}
 	result, err := r.channelService.RemoveChannelAPIKeys(ctx, channelID.ID, keys)
 	if err != nil {
 		return nil, fmt.Errorf("failed to remove channel API keys: %w", err)
@@ -559,6 +586,9 @@ func (r *mutationResolver) RemoveChannelAPIKeys(ctx context.Context, channelID o
 
 // CheckChannelAPIKeys is the resolver for the checkChannelAPIKeys field.
 func (r *mutationResolver) CheckChannelAPIKeys(ctx context.Context, channelID objects.GUID, status biz.ExportChannelAPIKeyStatus) ([]*biz.ChannelAPIKeyCheckResult, error) {
+	if err := authz.RequireScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return nil, err
+	}
 	results, err := r.channelService.CheckChannelAPIKeys(ctx, channelID.ID, status)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check channel API keys: %w", err)
@@ -961,7 +991,7 @@ func (r *queryResolver) AllChannelSummarys(ctx context.Context, includeArchived 
 		if !authz.HasScope(ctx, scopes.ScopeWriteRequests) && !authz.HasScope(ctx, scopes.ScopeWriteAPIKeys) {
 			return nil, authz.RequireScope(ctx, scopes.ScopeWriteRequests)
 		}
-		channels, err = authz.RunWithSystemBypass(ctx, "project-available-channels", func(ctx context.Context) ([]*ent.Channel, error) {
+		channels, err = authz.RunAsHost(ctx, r.client, "project-available-channels", func(ctx context.Context) ([]*ent.Channel, error) {
 			return r.client.Channel.Query().
 				Where(channel.StatusEQ(channel.StatusEnabled)).
 				Order(ent.Desc(channel.FieldOrderingWeight)).
@@ -972,9 +1002,9 @@ func (r *queryResolver) AllChannelSummarys(ctx context.Context, includeArchived 
 		return nil, fmt.Errorf("failed to query project channels: %w", err)
 	}
 
-	proj, err := authz.RunWithSystemBypass(ctx, "project-available-channels-profile", func(ctx context.Context) (*ent.Project, error) {
-		return r.client.Project.Get(ctx, projectID)
-	})
+	var proj *ent.Project
+	// The caller was authorized above; the project profile only filters the result.
+	proj, err = authz.RunAsHost(ctx, r.client, "project-available-channels-profile", func(ctx context.Context) (*ent.Project, error) { return r.client.Project.Get(ctx, projectID) })
 	if err != nil {
 		return nil, fmt.Errorf("failed to get project: %w", err)
 	}

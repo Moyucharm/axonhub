@@ -23,6 +23,7 @@ type channelAPIKeyStateMutation struct {
 	clearAutoDisabledAt bool
 	refreshLocalCache   bool
 	suppressCacheReload bool
+	credentialTrigger   string
 }
 
 func (mutation *channelAPIKeyStateMutation) apply(update *ent.ChannelUpdateOne) *ent.ChannelUpdateOne {
@@ -97,13 +98,17 @@ func (svc *ChannelService) mutateChannelAPIKeyState(
 		update := svc.entFromContext(ctx).Channel.UpdateOneID(channelID).
 			Where(channel.UpdatedAtEQ(current.UpdatedAt))
 		mutation.apply(update)
-		if _, err := update.Save(ctx); err != nil {
+		updated, err := update.Save(ctx)
+		if err != nil {
 			if ent.IsNotFound(err) {
 				continue
 			}
 			return false, fmt.Errorf("failed to persist channel API key state: %w", err)
 		}
 
+		runAfterCommit(ctx, func(callbackCtx context.Context) {
+			svc.publishAPIKeyStateChanges(callbackCtx, current, updated, mutation.credentialTrigger)
+		})
 		if !mutation.suppressCacheReload {
 			svc.reloadChannelAPIKeyStateAfterCommit(ctx, channelID, mutation.refreshLocalCache)
 		}

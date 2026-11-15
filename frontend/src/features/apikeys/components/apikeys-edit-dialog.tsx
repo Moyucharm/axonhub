@@ -154,15 +154,13 @@ export function ApiKeysEditDialog() {
               </div>
             </div>
             </div>
-            <DialogFooter className='mt-4 shrink-0 flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-end'>
-              <div className='flex w-full gap-2 sm:w-auto'>
-                <Button type='button' variant='outline' onClick={handleClose} disabled={isSubmitting}>
-                  {t('common.buttons.cancel')}
-                </Button>
-                <Button type='submit' disabled={isSubmitting}>
-                  {isSubmitting ? t('common.buttons.saving') : t('common.buttons.save')}
-                </Button>
-              </div>
+            <DialogFooter className='mt-4 shrink-0'>
+              <Button type='button' variant='outline' onClick={handleClose} disabled={isSubmitting}>
+                {t('common.buttons.cancel')}
+              </Button>
+              <Button type='submit' disabled={isSubmitting}>
+                {isSubmitting ? t('common.buttons.saving') : t('common.buttons.save')}
+              </Button>
             </DialogFooter>
           </form>
         </Form>

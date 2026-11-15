@@ -34,6 +34,12 @@ const priceItemCodes = ['prompt_tokens', 'completion_tokens', 'prompt_cached_tok
 const pricingModes = ['flat_fee', 'usage_per_unit', 'usage_tiered', 'usage_volume'] as const;
 const promptWriteCacheVariantCodes = ['five_min', 'one_hour'] as const;
 
+// Default exchange rate applied when filling prices from the model library.
+// Library prices are in USD/MTok; 7.14 (exactly 50/7) matches the official
+// CNY prices (deepseek-chat 0.14/0.28/0.0028 -> CNY 1 / 2 / 0.02).
+// Not persisted: the dialog resets to the default on every open.
+const DEFAULT_EXCHANGE_RATE = 7.14;
+
 const createPriceFormSchema = (t: (key: string) => string) =>
   z
     .object({
@@ -489,7 +495,11 @@ function findProviderModelById(providersData: ProvidersData, modelId: string, pr
 
 // Callers must pass a catalog model with a usable cost (see hasUsableCatalogCost), so a
 // missing cost can never turn into a zero-priced placeholder on the channel.
-function buildItemsFromProviderModel(model: ProviderModel, multiplier: number = 1): PriceFormData['prices'][number]['price']['items'] {
+function buildItemsFromProviderModel(
+  model: ProviderModel,
+  multiplier: number = 1,
+  exchangeRate: number = 1
+): PriceFormData['prices'][number]['price']['items'] {
   const items: PriceFormData['prices'][number]['price']['items'] = [];
   const cost = model.cost;
 
@@ -498,7 +508,7 @@ function buildItemsFromProviderModel(model: ProviderModel, multiplier: number = 
       itemCode,
       pricing: {
         mode: 'usage_per_unit',
-        usagePerUnit: (value * multiplier).toFixed(4),
+        usagePerUnit: (value * multiplier * exchangeRate).toFixed(4),
       },
     });
   };
@@ -514,7 +524,8 @@ function buildItemsFromProviderModel(model: ProviderModel, multiplier: number = 
 function mergeItemsWithProviderCost(
   currentItems: PriceFormData['prices'][number]['price']['items'],
   model: ProviderModel,
-  multiplier: number = 1
+  multiplier: number = 1,
+  exchangeRate: number = 1
 ): PriceFormData['prices'][number]['price']['items'] {
   const byCode = new Map<(typeof priceItemCodes)[number], PriceFormData['prices'][number]['price']['items'][number]>();
   currentItems.forEach((item) => {
@@ -528,7 +539,7 @@ function mergeItemsWithProviderCost(
         ...existing,
         pricing: {
           mode: 'usage_per_unit',
-          usagePerUnit: (value * multiplier).toFixed(4),
+          usagePerUnit: (value * multiplier * exchangeRate).toFixed(4),
           flatFee: '',
           usageTiered: null,
         },
@@ -537,7 +548,7 @@ function mergeItemsWithProviderCost(
     }
     byCode.set(itemCode, {
       itemCode,
-      pricing: { mode: 'usage_per_unit', usagePerUnit: (value * multiplier).toFixed(4) },
+      pricing: { mode: 'usage_per_unit', usagePerUnit: (value * multiplier * exchangeRate).toFixed(4) },
     });
   };
 
@@ -774,6 +785,7 @@ export function ChannelsModelPriceDialog() {
   const [selectedProviderId, setSelectedProviderId] = useState<string>('');
   const [selectedModelId, setSelectedModelId] = useState<string>('');
   const [multiplier, setMultiplier] = useState<number>(1);
+  const [exchangeRate, setExchangeRate] = useState<number>(DEFAULT_EXCHANGE_RATE);
 
   useEffect(() => {
     if (!isOpen || !providersData) return;
@@ -782,6 +794,14 @@ export function ChannelsModelPriceDialog() {
     setSelectedModelId('');
     setMultiplier(1);
   }, [defaultProviderId, isOpen, providersData]);
+
+  // Reset the exchange rate only when the dialog opens. A separate effect keeps
+  // late-arriving provider data from overwriting a rate the user already typed.
+  useEffect(() => {
+    if (isOpen) {
+      setExchangeRate(DEFAULT_EXCHANGE_RATE);
+    }
+  }, [isOpen]);
 
   const providerModels = useMemo(() => {
     if (!selectedProviderId || !providersData) return [];
@@ -1156,8 +1176,8 @@ export function ChannelsModelPriceDialog() {
   const applyCatalogPriceToIndex = useCallback(
     (priceIndex: number, providerModel: ProviderModel, options?: { replace?: boolean }) => {
       const items = options?.replace
-        ? buildItemsFromProviderModel(providerModel, multiplier)
-        : mergeItemsWithProviderCost(getValues(`prices.${priceIndex}.price.items`) || [], providerModel, multiplier);
+        ? buildItemsFromProviderModel(providerModel, multiplier, exchangeRate)
+        : mergeItemsWithProviderCost(getValues(`prices.${priceIndex}.price.items`) || [], providerModel, multiplier, exchangeRate);
       setValue(`prices.${priceIndex}.price.items`, items, { shouldDirty: true, shouldValidate: true });
 
       if (options?.replace) {
@@ -1165,7 +1185,7 @@ export function ChannelsModelPriceDialog() {
         setValue(`prices.${priceIndex}.price.schedule`, null, { shouldDirty: true, shouldValidate: true });
       }
     },
-    [getValues, multiplier, setValue]
+    [getValues, multiplier, exchangeRate, setValue]
   );
 
   const applyProviderModelById = useCallback(
@@ -1196,11 +1216,11 @@ export function ChannelsModelPriceDialog() {
       pendingScrollToNewCardRef.current = true;
       append({
         modelId,
-        price: { items: buildItemsFromProviderModel(found.model, multiplier) },
+        price: { items: buildItemsFromProviderModel(found.model, multiplier, exchangeRate) },
       });
       toast.success(t('price.apply.added', { modelId }));
     },
-    [append, applyCatalogPriceToIndex, dropPriceSource, getValues, multiplier, providersData, t]
+    [append, applyCatalogPriceToIndex, dropPriceSource, getValues, multiplier, exchangeRate, providersData, t]
   );
 
   const onModelSelected = useCallback(
@@ -1301,7 +1321,7 @@ export function ChannelsModelPriceDialog() {
       pendingScrollToNewCardRef.current = true;
       append({
         modelId,
-        price: { items: buildItemsFromProviderModel(match.model, multiplier) },
+        price: { items: buildItemsFromProviderModel(match.model, multiplier, exchangeRate) },
       });
       added += 1;
     });
@@ -1332,6 +1352,7 @@ export function ChannelsModelPriceDialog() {
     defaultProviderId,
     getValues,
     multiplier,
+    exchangeRate,
     priceSources,
     providersData,
     selectedProviderId,
@@ -1361,7 +1382,7 @@ export function ChannelsModelPriceDialog() {
       pendingScrollToNewCardRef.current = true;
       append({
         modelId: manualTargetId,
-        price: { items: buildItemsFromProviderModel(sourceModel, multiplier) },
+        price: { items: buildItemsFromProviderModel(sourceModel, multiplier, exchangeRate) },
       });
     }
 
@@ -1375,6 +1396,7 @@ export function ChannelsModelPriceDialog() {
     manualSourceKey,
     manualTargetId,
     multiplier,
+    exchangeRate,
     providersData,
     recordPriceSource,
     t,
@@ -1480,8 +1502,10 @@ export function ChannelsModelPriceDialog() {
           <form onSubmit={form.handleSubmit(onSubmit, onSubmitError)} className='flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'>
             <Card className='mb-4 max-h-[15vh] shrink-0 overflow-y-auto md:max-h-none md:overflow-visible'>
               <CardContent className='pt-0 md:pt-4'>
-                <div className='text-muted-foreground mb-3 text-xs'>{t('price.apply.usdHint')}</div>
-                <div className='grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_80px_auto] md:items-end'>
+                <div className='mb-3 text-xs text-muted-foreground'>
+                  {t('price.apply.usdHint')}
+                </div>
+                <div className='grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_80px_80px_auto] md:items-end'>
                   <div className='min-w-0'>
                     <FormLabel className='text-sm'>{t('price.apply.provider')}</FormLabel>
                     <AutoCompleteSelect
@@ -1520,6 +1544,17 @@ export function ChannelsModelPriceDialog() {
                       onChange={(e) => setMultiplier(parseFloat(e.target.value) || 0)}
                       className='h-8'
                       step='0.01'
+                      min='0'
+                    />
+                  </div>
+                  <div className='min-w-0'>
+                    <FormLabel className='text-sm'>{t('price.apply.exchangeRate')}</FormLabel>
+                    <Input
+                      type='number'
+                      value={exchangeRate}
+                      onChange={(e) => setExchangeRate(parseFloat(e.target.value) || 0)}
+                      className='h-8'
+                      step='any'
                       min='0'
                     />
                   </div>
@@ -1643,7 +1678,7 @@ export function ChannelsModelPriceDialog() {
               </div>
             </div>
 
-            <DialogFooter className='mt-6 shrink-0 gap-2 sm:justify-between'>
+            <DialogFooter pinned align='between' className='mt-6'>
               <div className='flex flex-wrap items-center gap-2'>
                 <Button type='button' variant='outline' data-testid='price-add-button' onClick={addPrice}>
                   <IconPlus className='mr-2 h-4 w-4' />

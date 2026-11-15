@@ -10,6 +10,7 @@ import (
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/request"
+	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
 )
@@ -47,4 +48,28 @@ func TestChannelCooldownFilterSelector_BypassesCooldownForTests(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, candidates, 1)
 	require.Equal(t, 1, candidates[0].Channel.ID)
+}
+
+func TestQuotaFallbackDoesNotReintroduceCoolingChannels(t *testing.T) {
+	for _, balanced := range []bool{false, true} {
+		t.Run(map[bool]string{false: "quota selector", true: "load balanced"}[balanced], func(t *testing.T) {
+			until := time.Now().Add(time.Hour)
+			cooling := quotaRoutingCandidate(1, "")
+			cooling.Channel.CooldownUntil = &until
+			wrapped := WithChannelCooldownFilterSelector(staticCandidateSelector{candidates: []*ChannelModelsCandidate{
+				cooling, quotaRoutingCandidate(2, ""), quotaRoutingCandidate(3, ""),
+			}})
+			gate := NewQuotaRoutingGate(&mockQuotaStatusProvider{statuses: map[int]*biz.QuotaChannelStatus{
+				1: quotaStickyOnlyStatus(), 2: quotaRoutingStatus("available"), 3: quotaStickyOnlyStatus(),
+			}}, biz.QuotaRoutingSettings{DefaultMode: objects.QuotaRoutingModeBackpressure})
+			var selector CandidateSelector = WithQuotaRoutingSelector(wrapped, gate)
+			if balanced {
+				selector = WithRoutingPolicyLoadBalancedSelector(wrapped, nil,
+					&biz.RetryPolicy{Enabled: true, MaxChannelRetries: 2}, nil, nil, nil, gate)
+			}
+			candidates, err := selector.Select(context.Background(), &llm.Request{Model: "gpt-4"})
+			require.NoError(t, err)
+			require.Equal(t, []int{2, 3}, quotaRoutingIDs(candidates), "healthy channel first, non-cooling pressured channel last")
+		})
+	}
 }

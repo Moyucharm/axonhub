@@ -177,6 +177,11 @@ type ChannelLimiterStats struct {
 	QueueSize int `json:"queueSize"`
 }
 
+type ChannelModelPreviewInput struct {
+	SupportedModels []string                 `json:"supportedModels"`
+	Settings        *objects.ChannelSettings `json:"settings,omitempty"`
+}
+
 // Performance statistics for a specific channel on a given date
 type ChannelPerformanceStat struct {
 	Date         string   `json:"date"`
@@ -595,8 +600,7 @@ type UpdateBrandSettingsInput struct {
 }
 
 type UpdateCatalogSettingsInput struct {
-	UpstreamURL    *string `json:"upstreamURL,omitempty"`
-	RefreshSeconds *int    `json:"refreshSeconds,omitempty"`
+	UpstreamURL *string `json:"upstreamURL,omitempty"`
 }
 
 type UpdateDefaultDataStorageInput struct {

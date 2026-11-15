@@ -817,6 +817,7 @@ func (svc *ChannelService) cleanupChannelExpiredDisabledAPIKeys(ctx context.Cont
 		mutation := &channelAPIKeyStateMutation{
 			disabledAPIKeys:     &active,
 			suppressCacheReload: true,
+			credentialTrigger:   credentialTriggerExpired,
 		}
 		if shouldRecoverAPIKeyExhaustedChannel(ch, ch.Credentials, active) {
 			status := channel.StatusEnabled
