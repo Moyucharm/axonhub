@@ -1,10 +1,14 @@
 package biz
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/looplj/axonhub/internal/contexts"
+	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/objects"
 )
 
@@ -20,6 +24,38 @@ func innerProvider(t *testing.T, ch *Channel) any {
 	require.True(t, ok, "getAPIKeyProvider must wrap the selected provider")
 
 	return wrapped.inner
+}
+
+func TestGetAPIKeyProvider_ExcludesAttemptedKeys(t *testing.T) {
+	for _, strategy := range []string{"", objects.APIKeyStrategySticky, objects.APIKeyStrategyRandom,
+		objects.APIKeyStrategyRoundRobin, objects.APIKeyStrategyRoundRobinSuccess,
+		objects.APIKeyStrategyPriority, objects.APIKeyStrategyFixed} {
+		for _, withTrace := range []bool{false, true} {
+			t.Run(strategy+"/trace="+fmt.Sprint(withTrace), func(t *testing.T) {
+				svc := &ChannelService{}
+				ch := withStrategy(newKeyChannel(1, []string{"k1", "k2", "k3", "disabled"}, "disabled"), strategy, 2)
+				ch.apiKeyState = svc.apiKeySelectionStateFor(ch)
+				svc.publishAPIKeySelectionSnapshot(ch)
+				provider, err := getAPIKeyProvider(ch)
+				require.NoError(t, err)
+				ctx := contexts.EnsureContainer(context.Background())
+				if withTrace {
+					ctx = contexts.WithTrace(ctx, &ent.Trace{TraceID: "retry-trace"})
+				}
+				seen := map[string]bool{}
+				for range 3 {
+					key := provider.Get(ctx)
+					require.Contains(t, []string{"k1", "k2", "k3"}, key)
+					require.False(t, seen[key], "must not authenticate with an attempted key")
+					actual, ok := contexts.GetChannelAPIKey(ctx)
+					require.True(t, ok)
+					require.Equal(t, key, actual)
+					seen[key] = true
+					contexts.ExcludeChannelAPIKey(ctx, key)
+				}
+			})
+		}
+	}
 }
 
 // A multi-key channel that temporarily drops to a single selectable key must

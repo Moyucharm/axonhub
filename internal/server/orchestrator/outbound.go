@@ -558,12 +558,17 @@ func accountingUnavailableReason(meta llm.ResponseMeta, sourceEnd llm.SourceEndR
 
 var errSkipCandidateByCircuitBreaker = errors.New("skip candidate by circuit breaker")
 
+var errKeyPoolExhausted = errors.New("no untried API key or retry budget remains for current candidate")
+
 // PersistentOutboundTransformer wraps an outbound transformer with shared persistence state.
 type PersistentOutboundTransformer struct {
 	wrapped                       transformer.Outbound
 	state                         *PersistenceState
 	keyPoolRetries                int
 	outboundLlmRequestMiddlewares []pipeline.OutboundLlmRequestMiddleware
+
+	// Pin the original budget before a refresh can remove attempted keys.
+	keyPoolRetryLimit *int
 
 	// codexSimTurnID and codexSimTurnAtMs cache the per-request turn identity so
 	// all failover attempts of the same request share the same turn metadata.
@@ -680,6 +685,9 @@ func (p *PersistentOutboundTransformer) TransformRequest(ctx context.Context, re
 	entry := candidate.Models[p.state.CurrentModelIndex]
 
 	p.state.CurrentCandidate = candidate
+	if candidate.Channel.Credentials.IsAPIKeyPool() && !candidate.Channel.HasUntriedAPIKey(ctx) {
+		return nil, errKeyPoolExhausted
+	}
 	p.state.OutboundAttempt++
 	p.state.StreamCompleted = false
 	p.state.OutboundStreamTerminal = streamTerminalNone
@@ -963,6 +971,7 @@ func (p *PersistentOutboundTransformer) NextChannel(ctx context.Context) error {
 
 	p.state.CurrentCandidateIndex++
 	p.keyPoolRetries = 0
+	p.keyPoolRetryLimit = nil
 	contexts.ResetChannelAPIKeySelection(ctx)
 
 	p.state.CurrentModelIndex = 0
@@ -1006,7 +1015,7 @@ func (p *PersistentOutboundTransformer) CanRetry(err error) bool {
 		return false
 	}
 
-	if errors.Is(err, errSkipCandidateByCircuitBreaker) {
+	if errors.Is(err, errSkipCandidateByCircuitBreaker) || errors.Is(err, errKeyPoolExhausted) {
 		return false
 	}
 
@@ -1098,6 +1107,19 @@ func (p *PersistentOutboundTransformer) PrepareForRetry(ctx context.Context) err
 		lifecycleOwner.closeAttempt()
 	}
 
+	poolRetry := p.state.CurrentCandidate.Channel.Credentials.IsAPIKeyPool() || p.keyPoolRetryLimit != nil
+	if poolRetry {
+		if p.keyPoolRetryLimit == nil {
+			limit := p.SameChannelRetryLimit(p.state.settings().RetryPolicy.MaxSingleChannelRetries)
+			p.keyPoolRetryLimit = &limit
+		}
+		if p.keyPoolRetries >= p.SameChannelRetryLimit(p.state.settings().RetryPolicy.MaxSingleChannelRetries) {
+			return errKeyPoolExhausted
+		}
+		// Record the failed attempt before refreshing can shrink the enabled pool.
+		contexts.ExcludeChannelAPIKey(ctx, currentRetryCredentialRef(ctx, p))
+	}
+
 	// fork: re-read the channel state so a credential disabled mid-request is
 	// picked up before the next same-channel attempt, and so a channel that has
 	// left service ends the retry instead of burning the remaining budget
@@ -1108,9 +1130,9 @@ func (p *PersistentOutboundTransformer) PrepareForRetry(ctx context.Context) err
 
 	candidate := p.state.CurrentCandidate
 
-	if p.canRetryWithAnotherPoolKey() {
-		if selected, ok := contexts.GetChannelAPIKey(ctx); ok {
-			contexts.ExcludeChannelAPIKey(ctx, selected)
+	if poolRetry {
+		if !candidate.Channel.HasUntriedAPIKey(ctx) {
+			return errKeyPoolExhausted
 		}
 		p.keyPoolRetries++
 	}
@@ -1174,13 +1196,19 @@ func (p *PersistentOutboundTransformer) SameChannelRetryLimit(defaultLimit int) 
 	if ch.Settings != nil && ch.Settings.MaxSingleChannelRetries != nil {
 		defaultLimit = *ch.Settings.MaxSingleChannelRetries
 	}
-	if ch.Credentials.IsAPIKeyPool() {
+	if ch.Credentials.IsAPIKeyPool() || p.keyPoolRetryLimit != nil {
 		limit := defaultLimit
 		if ch.Settings != nil && ch.Settings.APIKeyPool != nil && ch.Settings.APIKeyPool.RetryCount != nil {
 			limit = max(*ch.Settings.APIKeyPool.RetryCount-1, 0)
 		}
-		// Never cycle back to an already attempted key within one candidate.
-		return min(limit, max(len(ch.Credentials.GetEnabledAPIKeys(ch.DisabledAPIKeys))-1, 0))
+		// Keep the pre-refresh cap: disabled attempted keys must not consume the
+		// opportunity to try the last remaining key. PrepareForRetry separately
+		// checks the actual untried set, including duplicate credentials.
+		keyLimit := max(len(ch.Credentials.GetEnabledAPIKeys(ch.DisabledAPIKeys))-1, 0)
+		if p.keyPoolRetryLimit != nil {
+			keyLimit = *p.keyPoolRetryLimit
+		}
+		return min(limit, keyLimit)
 	}
 	return defaultLimit
 }
@@ -1190,7 +1218,7 @@ func (p *PersistentOutboundTransformer) canRetryWithAnotherPoolKey() bool {
 		return false
 	}
 	ch := p.state.CurrentCandidate.Channel
-	if !ch.Credentials.IsAPIKeyPool() || len(ch.Credentials.GetEnabledAPIKeys(ch.DisabledAPIKeys)) <= 1 {
+	if (!ch.Credentials.IsAPIKeyPool() && p.keyPoolRetryLimit == nil) || len(ch.Credentials.GetEnabledAPIKeys(ch.DisabledAPIKeys)) == 0 {
 		return false
 	}
 	limit := p.SameChannelRetryLimit(p.state.settings().RetryPolicy.MaxSingleChannelRetries)

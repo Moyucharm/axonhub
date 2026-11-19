@@ -164,8 +164,8 @@ func buildChannel(c *ent.Channel, httpClient *httpclient.HttpClient) *Channel {
 }
 
 // getAPIKeyProvider returns an APIKeyProvider based on the channel.
-// If multiple enabled API keys are configured, it returns a TraceStickyKeyProvider for consistent hashing.
-// Otherwise, it returns a StaticKeyProvider.
+// Multi-key channels retain their configured policy and request-local retry
+// exclusion. Single-key channels use a StaticKeyProvider.
 //
 // A channel with no selectable key returns an error. Callers that legitimately
 // authenticate without an API key must not call this function. Ollama leaves
@@ -184,7 +184,7 @@ func getAPIKeyProvider(ch *Channel) (auth.APIKeyProvider, error) {
 	// back to a re-enabled key and round_robin_success loses the successes
 	// reported while the channel was down to one key.
 	if len(enabled) > 1 || len(ch.Credentials.GetAllAPIKeys()) > 1 {
-		return NewChannelAPIKeyContextProvider(newMultiKeyProvider(ch)), nil
+		return &channelAPIKeyContextProvider{inner: newMultiKeyProvider(ch), channel: ch}, nil
 	}
 
 	if len(enabled) == 1 {

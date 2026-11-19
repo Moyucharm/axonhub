@@ -16,7 +16,8 @@ import (
 const traceStickyLRUSize = 1024
 
 type channelAPIKeyContextProvider struct {
-	inner auth.APIKeyProvider
+	inner   auth.APIKeyProvider
+	channel *Channel
 }
 
 func NewChannelAPIKeyContextProvider(inner auth.APIKeyProvider) auth.APIKeyProvider {
@@ -25,9 +26,12 @@ func NewChannelAPIKeyContextProvider(inner auth.APIKeyProvider) auth.APIKeyProvi
 
 func (p *channelAPIKeyContextProvider) Get(ctx context.Context) string {
 	key := p.inner.Get(ctx)
-	if key != "" {
-		contexts.WithChannelAPIKey(ctx, key)
+	if p.channel != nil && contexts.IsChannelAPIKeyExcluded(ctx, key) {
+		key = p.channel.retryAPIKey(ctx, key)
 	}
+	// Always replace the normal selection, including defensive exhaustion, so
+	// accounting never attributes a retry to the inner provider's first choice.
+	contexts.WithChannelAPIKey(ctx, key)
 	return key
 }
 

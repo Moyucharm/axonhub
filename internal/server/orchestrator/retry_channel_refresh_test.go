@@ -145,6 +145,7 @@ func TestRefreshChannelBeforeRetry(t *testing.T) {
 			SaveX(ctx)
 
 		transformer := newRetryGuardTransformer(channelService, snapshot, "key-1")
+		transformer.state.Settings = &RequestSettings{RetryPolicy: biz.RetryPolicy{MaxSingleChannelRetries: 1}}
 
 		// Go through the pipeline entry point: the guard is only useful while
 		// PrepareForRetry keeps calling it.
