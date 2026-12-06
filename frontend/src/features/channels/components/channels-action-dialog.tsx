@@ -21,7 +21,8 @@ import {
   Play,
   Info,
   Ban,
-  Sparkles,
+  Wrench,
+  AlertTriangle,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -468,26 +469,37 @@ function BaseURLNormalizeButton({
   value,
   disabled,
   apiFormat,
+  channelType,
   onSelect,
 }: {
   value: string;
   disabled: boolean;
   apiFormat: ApiFormat;
+  channelType?: ChannelType;
   onSelect: (url: string) => void;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
 
-  const candidates = useMemo(() => normalizeBaseURLCandidates(value ?? '', apiFormat), [value, apiFormat]);
+  const candidates = useMemo(() => normalizeBaseURLCandidates(value ?? '', apiFormat, channelType), [value, apiFormat, channelType]);
   const currentNormalized = (value ?? '').trim().replace(/\/+$/, '');
   // 首条候选是该格式家族最符合惯例的形态；它等于当前值说明无需修正
+  const isInvalid = candidates.length === 0;
   const alreadyNormalized = candidates.length > 0 && candidates[0].url === currentNormalized;
+  const needsAttention = isInvalid || !alreadyNormalized;
+  const recommendedUrl = !alreadyNormalized && candidates.length > 0 ? candidates[0].url : undefined;
   const applicable = alreadyNormalized ? [] : candidates.filter((candidate) => candidate.url !== currentNormalized);
 
   const reasonLabel = (reasonKey: string) => t(`channels.dialogs.fields.baseURL.normalize.reasons.${reasonKey}`);
 
+  const tooltipText = isInvalid
+    ? t('channels.dialogs.fields.baseURL.normalize.invalidUrl')
+    : needsAttention && recommendedUrl
+      ? t('channels.dialogs.fields.baseURL.normalize.warningTooltip', { recommended: recommendedUrl })
+      : t('channels.dialogs.fields.baseURL.normalize.normalizedTooltip');
+
   const handleOpenChange = (nextOpen: boolean) => {
-    if (nextOpen && candidates.length === 0) {
+    if (nextOpen && isInvalid) {
       toast.error(t('channels.dialogs.fields.baseURL.normalize.invalidUrl'));
       return;
     }
@@ -500,18 +512,31 @@ function BaseURLNormalizeButton({
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>
-        <Button
-          type='button'
-          variant='outline'
-          size='icon'
-          disabled={disabled}
-          title={t('channels.dialogs.fields.baseURL.normalize.button')}
-          data-testid='channel-base-url-normalize'
-        >
-          <Sparkles className='size-4' />
-        </Button>
-      </PopoverTrigger>
+      <Tooltip open={open ? false : undefined}>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <Button
+              type='button'
+              variant='outline'
+              size='icon'
+              disabled={disabled}
+              aria-label={tooltipText}
+              data-testid='channel-base-url-normalize'
+              data-warning={needsAttention ? 'true' : 'false'}
+              className={
+                needsAttention
+                  ? 'border-amber-500/70 bg-amber-500/10 text-amber-600 hover:bg-amber-500/20 hover:text-amber-700 dark:border-amber-400/60 dark:bg-amber-500/15 dark:text-amber-400 dark:hover:bg-amber-500/25'
+                  : undefined
+              }
+            >
+              {needsAttention ? <AlertTriangle className='size-4' /> : <Wrench className='size-4' />}
+            </Button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent side='top' className='max-w-xs break-all'>
+          {tooltipText}
+        </TooltipContent>
+      </Tooltip>
       <PopoverContent align='end' className='w-80 p-2'>
         <p className='text-muted-foreground px-2 pt-1 pb-2 text-xs font-medium'>{t('channels.dialogs.fields.baseURL.normalize.title')}</p>
         <div className='space-y-1'>
@@ -3084,6 +3109,7 @@ export function ChannelsActionDialog({
                                       value={fieldValue}
                                       disabled={baseURLFieldDisabled}
                                       apiFormat={selectedApiFormat}
+                                      channelType={selectedType || derivedChannelType}
                                       onSelect={(url) => form.setValue('baseURL', url, { shouldDirty: true })}
                                     />
                                   )}

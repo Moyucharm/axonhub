@@ -19,6 +19,7 @@ const { normalizeBaseURLCandidates } = await import(moduleUrl);
 const OPENAI = 'openai/chat_completions';
 const RESPONSES = 'openai/responses';
 const ANTHROPIC = 'anthropic/messages';
+const GEMINI = 'gemini/contents';
 
 // 使用随机虚构的主机名，确保测试与实现都不依赖具体服务商域名
 const HOSTS = ['gw-alpha.example', 'gateway-beta.test', 'relay-gamma.example.org'];
@@ -98,4 +99,48 @@ test('候选列表去重且不超过上限', () => {
   const urls = candidates.map((c) => c.url);
   assert.equal(new Set(urls).size, urls.length, '候选不应重复');
   assert.ok(candidates.length <= 4);
+});
+
+test('gemini 原生格式将 /v1 误填识别为非规范并推荐 /v1beta', () => {
+  const candidates = normalizeBaseURLCandidates(`${originOf(0)}/v1`, GEMINI, 'gemini');
+  assert.equal(candidates[0].url, `${originOf(0)}/v1beta`);
+  assert.equal(candidates[0].reasonKey, 'replaceVersionWithV1beta');
+  assert.ok(candidates.some((c) => c.url === `${originOf(0)}/v1`), '应保留原版本段作为备选');
+});
+
+test('gemini 原生格式对纯域名与前缀默认补全 /v1beta', () => {
+  const rootCandidates = normalizeBaseURLCandidates(originOf(0), GEMINI, 'gemini');
+  assert.equal(rootCandidates[0].url, `${originOf(0)}/v1beta`);
+  assert.equal(rootCandidates[0].reasonKey, 'rootWithV1beta');
+
+  const prefixCandidates = normalizeBaseURLCandidates(`${originOf(1)}/relay`, GEMINI, 'gemini');
+  assert.equal(prefixCandidates[0].url, `${originOf(1)}/relay/v1beta`);
+  assert.equal(prefixCandidates[0].reasonKey, 'prefixWithV1beta');
+});
+
+test('gemini 原生格式已带 /v1beta 时保持规范', () => {
+  const candidates = normalizeBaseURLCandidates(`${originOf(0)}/v1beta`, GEMINI, 'gemini');
+  assert.equal(candidates[0].url, `${originOf(0)}/v1beta`);
+  assert.equal(candidates[0].reasonKey, 'keptAsIs');
+});
+
+test('gemini 原生格式剥离带冒号的完整请求路径尾巴', () => {
+  const streamUrl = `${originOf(0)}/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse`;
+  const candidates = normalizeBaseURLCandidates(streamUrl, GEMINI, 'gemini');
+  assert.equal(candidates[0].url, `${originOf(0)}/v1beta`);
+
+  const wrongVersionUrl = `${originOf(0)}/v1/models/gemini-4-carbon:generateContent`;
+  const fixedCandidates = normalizeBaseURLCandidates(wrongVersionUrl, GEMINI, 'gemini');
+  assert.equal(fixedCandidates[0].url, `${originOf(0)}/v1beta`);
+  assert.equal(fixedCandidates[0].reasonKey, 'replaceVersionWithV1beta');
+});
+
+test('gemini_vertex 格式以 /v1 为规范并将 /v1beta 推荐修正为 /v1', () => {
+  const okCandidates = normalizeBaseURLCandidates(`${originOf(0)}/v1`, GEMINI, 'gemini_vertex');
+  assert.equal(okCandidates[0].url, `${originOf(0)}/v1`);
+  assert.equal(okCandidates[0].reasonKey, 'keptAsIs');
+
+  const betaCandidates = normalizeBaseURLCandidates(`${originOf(0)}/v1beta`, GEMINI, 'gemini_vertex');
+  assert.equal(betaCandidates[0].url, `${originOf(0)}/v1`);
+  assert.equal(betaCandidates[0].reasonKey, 'replaceVersionWithV1');
 });

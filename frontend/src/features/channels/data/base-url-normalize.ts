@@ -1,4 +1,5 @@
 import type { ApiFormat } from './config_channels';
+import type { ChannelType } from './schema';
 
 /**
  * Base URL 规范化候选结果
@@ -45,6 +46,19 @@ const MAX_CANDIDATES = 4;
 /** Anthropic Messages 协议格式字面量（保持模块零依赖，便于独立测试） */
 const ANTHROPIC_FORMAT = 'anthropic/messages';
 
+/** Gemini 原生内容生成协议格式字面量 */
+const GEMINI_FORMAT = 'gemini/contents';
+
+/** Vertex AI 渠道类型（与普通 Gemini 的 /v1beta 不同，默认使用 /v1） */
+const GEMINI_VERTEX_CHANNEL_TYPE = 'gemini_vertex';
+
+/**
+ * Gemini 完整请求路径尾巴：如 /v1beta/models/gemini-4-neon:streamGenerateContent
+ * 含冒号动作后缀，需与 models/<id> 段一并剥离。
+ */
+const GEMINI_MODEL_ACTION_TAIL_RE =
+  /\/models\/[^/]+:(?:streamGenerateContent|generateContent|countTokens|embedContent|batchEmbedContents)$/i;
+
 /**
  * 对原始输入做基础清洗：
  * 去空白与包裹引号、补全协议、丢弃 query/hash、合并重复斜杠、去末尾斜杠。
@@ -89,6 +103,12 @@ function stripEndpointTails(url: URL): void {
   let changed = true;
   while (changed) {
     changed = false;
+    const strippedGeminiAction = url.pathname.replace(GEMINI_MODEL_ACTION_TAIL_RE, '');
+    if (strippedGeminiAction !== url.pathname) {
+      url.pathname = strippedGeminiAction || '/';
+      changed = true;
+      continue;
+    }
     for (const tail of ENDPOINT_TAILS) {
       const suffix = `/${tail}`;
       if (url.pathname.toLowerCase().endsWith(suffix.toLowerCase())) {
@@ -183,12 +203,85 @@ function dedupe(candidates: NormalizedCandidate[]): NormalizedCandidate[] {
 }
 
 /**
+ * 针对 Gemini 原生（非 Vertex）家族生成候选。
+ * 目标形态：<origin>[前缀]/v1beta；若误填 /v1 等其它版本段，首条推荐替换为 /v1beta。
+ */
+function buildGeminiCandidates(origin: string, segments: string[]): NormalizedCandidate[] {
+  const candidates: NormalizedCandidate[] = [];
+  const lastSegment = segments.at(-1);
+
+  if (lastSegment && isVersionSegment(lastSegment)) {
+    const prefix = segments.slice(0, -1);
+    if (lastSegment.toLowerCase() === 'v1beta') {
+      candidates.push({ url: joinURL(origin, [...prefix, 'v1beta']), reasonKey: 'keptAsIs' });
+      if (prefix.length > 0) {
+        candidates.push({ url: joinURL(origin, ['v1beta']), reasonKey: 'rootWithV1beta' });
+      }
+      return dedupe(candidates);
+    }
+
+    // 误填 /v1 等版本段时，优先推荐切换为 /v1beta，保留原版本段与去版本段作为备选
+    candidates.push({ url: joinURL(origin, [...prefix, 'v1beta']), reasonKey: 'replaceVersionWithV1beta' });
+    if (prefix.length > 0) {
+      candidates.push({ url: joinURL(origin, ['v1beta']), reasonKey: 'rootWithV1beta' });
+    }
+    candidates.push({ url: joinURL(origin, segments), reasonKey: 'keepCurrentVersion' });
+    candidates.push({ url: joinURL(origin, prefix), reasonKey: prefix.length > 0 ? 'keepPrefixOnly' : 'originOnly' });
+    return dedupe(candidates);
+  }
+
+  if (segments.length > 0) {
+    candidates.push({ url: joinURL(origin, [...segments, 'v1beta']), reasonKey: 'prefixWithV1beta' });
+  }
+  candidates.push({ url: joinURL(origin, ['v1beta']), reasonKey: 'rootWithV1beta' });
+  if (segments.length > 0) {
+    candidates.push({ url: joinURL(origin, segments), reasonKey: 'keepPrefixOnly' });
+  } else {
+    candidates.push({ url: origin, reasonKey: 'originOnly' });
+  }
+  return dedupe(candidates);
+}
+
+/**
+ * 针对 Gemini Vertex 家族生成候选。
+ * 目标形态：<origin>[前缀]/v1；若误填 /v1beta 等其它版本段，首条推荐替换为 /v1。
+ */
+function buildGeminiVertexCandidates(origin: string, segments: string[]): NormalizedCandidate[] {
+  const candidates: NormalizedCandidate[] = [];
+  const lastSegment = segments.at(-1);
+
+  if (lastSegment && isVersionSegment(lastSegment)) {
+    const prefix = segments.slice(0, -1);
+    if (lastSegment.toLowerCase() === 'v1') {
+      candidates.push({ url: joinURL(origin, [...prefix, 'v1']), reasonKey: 'keptAsIs' });
+      if (prefix.length > 0) {
+        candidates.push({ url: joinURL(origin, ['v1']), reasonKey: 'rootWithV1' });
+      }
+      return dedupe(candidates);
+    }
+
+    candidates.push({ url: joinURL(origin, [...prefix, 'v1']), reasonKey: 'replaceVersionWithV1' });
+    if (prefix.length > 0) {
+      candidates.push({ url: joinURL(origin, ['v1']), reasonKey: 'rootWithV1' });
+    }
+    candidates.push({ url: joinURL(origin, segments), reasonKey: 'keepCurrentVersion' });
+    return dedupe(candidates);
+  }
+
+  return buildVersionedCandidates(origin, segments);
+}
+
+/**
  * 根据用户粘贴的任意形态 URL 与渠道 API 格式，生成有序去重的规范化候选列表。
  *
  * 算法是通用的启发式规则（补协议、剥端点尾巴、按模式识别版本段、按格式家族调整），
  * 不依赖任何具体服务商域名。返回空数组表示输入无法解析。
  */
-export function normalizeBaseURLCandidates(raw: string, apiFormat: ApiFormat): NormalizedCandidate[] {
+export function normalizeBaseURLCandidates(
+  raw: string,
+  apiFormat: ApiFormat,
+  channelType?: ChannelType | string
+): NormalizedCandidate[] {
   const url = cleanRawURL(raw);
   if (!url) {
     return [];
@@ -201,6 +294,12 @@ export function normalizeBaseURLCandidates(raw: string, apiFormat: ApiFormat): N
 
   if (apiFormat === ANTHROPIC_FORMAT) {
     return buildAnthropicCandidates(origin, segments);
+  }
+  if (apiFormat === GEMINI_FORMAT) {
+    if (channelType === GEMINI_VERTEX_CHANNEL_TYPE) {
+      return buildGeminiVertexCandidates(origin, segments);
+    }
+    return buildGeminiCandidates(origin, segments);
   }
   return buildVersionedCandidates(origin, segments);
 }
