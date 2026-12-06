@@ -363,6 +363,12 @@ func validateEndpointsForChannelType(channelType channel.Type, endpoints []objec
 		}
 	}
 
+	for _, endpoint := range endpoints {
+		if endpoint.APIFormat == llm.APIFormatTypeSafeSystemOne.String() && !supportsSystemOneEndpoint(channelType) {
+			return fmt.Errorf("api_format %q is not supported by Codex or GitHub Copilot channels", endpoint.APIFormat)
+		}
+	}
+
 	if isZenmuxChannelType(channelType) {
 		return nil
 	}
@@ -376,6 +382,13 @@ func validateEndpointsForChannelType(channelType channel.Type, endpoints []objec
 	return nil
 }
 
+// supportsSystemOneEndpoint reports whether a channel type may serve the
+// typesafe/systemone api format. Self-hosted channels allow any regular channel
+// type to expose a Jev-compatible SystemOne endpoint, except channels whose
+// outbound requires a dedicated authentication flow such as Codex and GitHub Copilot.
+func supportsSystemOneEndpoint(channelType channel.Type) bool {
+	return channelType != channel.TypeCodex && channelType != channel.TypeGithubCopilot
+}
 func DefaultEndpointsForChannelType(t channel.Type) []objects.ChannelEndpoint {
 	if eps, ok := defaultEndpointsForChannelType[t]; ok {
 		return eps

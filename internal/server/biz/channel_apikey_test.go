@@ -992,6 +992,7 @@ func TestChannelService_APIKeyRecoveryReloadsCacheAfterTransactionCommit(t *test
 		SetSupportedModels([]string{"gpt-4"}).
 		SetDefaultTestModel("gpt-4").
 		SetStatus(channel.StatusDisabled).
+		SetAutoDisabledAt(disabledAt).
 		SetErrorMessage(fmt.Sprintf("%s (last error: 401)", allKeysDisabledErrorPrefix)).
 		SetDisabledAPIKeys([]objects.DisabledAPIKey{{Key: "key1", DisabledAt: disabledAt}}).
 		Save(ctx)
@@ -1024,6 +1025,7 @@ func TestChannelService_APIKeyRecoveryDoesNotReloadCacheAfterRollback(t *testing
 		SetSupportedModels([]string{"gpt-4"}).
 		SetDefaultTestModel("gpt-4").
 		SetStatus(channel.StatusDisabled).
+		SetAutoDisabledAt(disabledAt).
 		SetErrorMessage(fmt.Sprintf("%s (last error: 401)", allKeysDisabledErrorPrefix)).
 		SetDisabledAPIKeys([]objects.DisabledAPIKey{{Key: "key1", DisabledAt: disabledAt}}).
 		Save(ctx)
@@ -1068,6 +1070,7 @@ func TestCleanupExpiredDisabledAPIKeysReenablesAutoDisabledChannel(t *testing.T)
 		SetDefaultTestModel("gpt-4").
 		SetStatus(channel.StatusDisabled).
 		SetErrorMessage(fmt.Sprintf("%s (last error: 429)", allKeysDisabledErrorPrefix)).
+		SetAutoDisabledAt(time.Now().Add(-time.Hour)).
 		SetDisabledAPIKeys([]objects.DisabledAPIKey{
 			{Key: "only-key", ErrorCode: 429, ExpiresAt: &expiredAt},
 		}).

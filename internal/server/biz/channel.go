@@ -227,6 +227,7 @@ type ChannelService struct {
 	apiKeyStatesLock sync.Mutex
 
 	modelSyncMu            sync.Mutex
+	codexVersions          codexVersionCache
 	codexCatalogSF         singleflight.Group
 	codexCatalogProviderSF singleflight.Group
 	codexCatalogOutbounds  sync.Map
@@ -287,8 +288,9 @@ func (svc *ChannelService) RegisterScheduledTasks(ctx context.Context, s *schedu
 		return err
 	}
 
-	// Ticks every minute so disable_until_cron rules recover within the
-	// finest granularity a crontab expression can express.
+	// Ticks every minute rather than every five so that a disable_until_cron rule
+	// recovers within a minute of the instant it scheduled, matching the finest
+	// granularity a crontab expression can express.
 	if err := s.Register(ctx, scheduler.TaskSpec{
 		Name:        "channel-disabled-api-key-cleanup",
 		Description: "Recover temporarily disabled channel credentials and the channels they gated",
@@ -298,12 +300,21 @@ func (svc *ChannelService) RegisterScheduledTasks(ctx context.Context, s *schedu
 		return err
 	}
 
-	return s.Register(ctx, scheduler.TaskSpec{
+	if err := s.Register(ctx, scheduler.TaskSpec{
 		Name:        "channel-api-key-pool-auto-check",
 		Description: "Validate opted-in channel key pools every hour",
 		CronExpr:    "23 * * * *",
 		Timezone:    "UTC",
-	}, svc.runAPIKeyPoolAutoCheck)
+	}, svc.runAPIKeyPoolAutoCheck); err != nil {
+		return err
+	}
+
+	return s.Register(ctx, scheduler.TaskSpec{
+		Name:        "channel-scheduled-disable",
+		Description: "Disable and re-enable channels on their configured wall-clock schedules",
+		CronExpr:    "* * * * *",
+		Timezone:    "UTC",
+	}, svc.runScheduledDisableSweep)
 }
 
 func (svc *ChannelService) reloadEnabledChannels(ctx context.Context, current []*Channel, lastUpdate time.Time) ([]*Channel, time.Time, bool, error) {
@@ -641,6 +652,9 @@ func (svc *ChannelService) createChannel(ctx context.Context, input ent.CreateCh
 		return nil, err
 	}
 	if err := NormalizeChannelCredentials(&input.Credentials); err != nil {
+		return nil, err
+	}
+	if err := NormalizeScheduledDisable(input.Policies); err != nil {
 		return nil, err
 	}
 	baseURL := lo.FromPtr(input.BaseURL)
@@ -1177,6 +1191,9 @@ func (svc *ChannelService) UpdateChannel(ctx context.Context, id int, input *ent
 	if err := NormalizeChannelPolicies(input.Policies); err != nil {
 		return nil, err
 	}
+	if err := NormalizeScheduledDisable(input.Policies); err != nil {
+		return nil, err
+	}
 	officialBaseURL := xaisubscription.DefaultBaseURL
 	if input.Type != nil && *input.Type == channel.TypeXaiSubscription {
 		input.BaseURL = &officialBaseURL
@@ -1558,6 +1575,7 @@ func (svc *ChannelService) UpdateChannelStatus(ctx context.Context, id int, stat
 		ClearCooldownUntil().
 		SetAutoDisableState(objects.ChannelAutoDisableState{}).
 		ClearAutoDisabledAt().
+		ClearAutoDisableExpiresAt().
 		Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update channel status: %w", err)

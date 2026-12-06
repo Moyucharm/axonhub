@@ -106,7 +106,9 @@ func NewTestChannelOrchestrator(
 		loadBalancer:                NewLoadBalancer(nil, channelService, NewWeightStrategy()),
 		channelLimiterManager:       NewChannelLimiterManager(),
 	}
-	channelService.SetAPIKeyTester(processor)
+	if channelService != nil {
+		channelService.SetAPIKeyTester(processor)
+	}
 	return processor
 }
 

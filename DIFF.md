@@ -8,15 +8,22 @@
 
 | 项目 | 值 |
 |---|---|
-| 本分支 | `自用`（从 `008ca08e` 整合 rc.4 正式 tag；合并提交 `35245033`，已批准发版） |
+| 本分支 | `自用`（基于 `253794a3` 未提交整合 rc.5 正式 tag：保留 `441acd63` Key Pool 重试排除修复，完成 `bfa1476f` 回退） |
 | 官方仓库 | `https://github.com/looplj/axonhub.git` |
-| 对比基准 | 官方发行 tag `v1.0.0-rc.4`（`82442778`，2026-11-12） |
-| 当前整合基线提交 | `82442778` fix(codex): allow HTTP model catalogs for local providers (#2994) |
+| 对比基准 | 官方发行 tag `v1.0.0-rc.5`（`32e476e1`，2026-11-24） |
+| 当前整合基线提交 | `32e476e1` fix: improve security and compatibility |
 | 上次 unstable 例外 | `upstream-tmp/unstable`（`a037c0bf`，2026-08-27；其后 62 个提交现已由 beta8～beta10 正式发行覆盖） |
-| 工作树版本号 | `v1.0.0-rc.4+azusa.v0.6.12`（只更新官方基线，增强号保留；已批准创建同名 tag 并发布镜像，不部署） |
-| 上次已发布版本 | `v1.0.0-beta12+azusa.v0.6.12`（原 tag 保持不变） |
+| 工作树版本号 | `v1.0.0-rc.5+azusa.v0.6.13`（当前为未提交工作树整合；尚未提交、打 tag、推送或构建镜像） |
+| 上次已发布版本 | `v1.0.0-rc.4+azusa.v0.6.12`（`9dec3c6b`，合并提交 `35245033`；原 tag 保持不变） |
 
-### 当前整合 `v1.0.0-rc.4+azusa.v0.6.12`：跟进 rc.4 正式发行
+### 当前整合 `v1.0.0-rc.5+azusa.v0.6.13`：跟进 rc.5 正式发行
+
+- 只合并 `v1.0.0-rc.5@32e476e1`，覆盖 rc.4 之后的 71 个正式发行提交；不跟进之后的 unstable。合并前保留 `441acd63`（Key Pool 多策略重试排除修复，见 §3.26），并以 `253794a3` 完成挂起的 `bfa1476f` 回退。
+- 按确认吸收单 Key 额度展示与耗尽自动禁用（`#2995`）、渠道 Cron 定时禁用与恢复（`#3050`）、请求体分块去重（`#2999`）、渠道端点价格同步与默认汇率（`#3038`/`#3060`）、全局模型批量导入（`#3067`）、插件定时任务/托管表（`#3080`/`#3086`）及 URL 前缀服务（`#3058`）；继续排除 `#2453` 与广告渠道，保留 CPA、Key Pool CAS、渠道冷却、Codex 模拟和价格分级匹配，详见 §2.11。
+- 根模块、llm 与桌面模块 `go test ./...` 全部通过；社区插件测试 75 通过；前端单测 563 通过、1 跳过、0 失败；`tsc`（忽略 TS 6 `baseUrl` 弃用提示）在改动文件上零新增错误。
+- 当前处于 `--no-commit` 工作树待检阅状态；尚未授权 `git commit`、同名 tag、推送、镜像构建或部署。生产升级前须备份数据库（含 `rc.5` 新增 6 张表、`channels.auto_disable_expires_at` 及 `#2999` 请求体分块去重）。
+
+### 上次发版 `v1.0.0-rc.4+azusa.v0.6.12`：跟进 rc.4 正式发行
 
 - 只合并 `v1.0.0-rc.4@82442778`，覆盖 beta12 之后的 115 个正式发行提交；不跟进之后的 unstable。
 - 采用插件系统、新版导航/设置、桌面源码、额度与协议修复；保留 CPA、Key Pool CAS、渠道冷却、Codex 模拟、价格分级匹配和已有削减策略，详见 §2.10。
@@ -45,19 +52,19 @@
 ```bash
 # 获取官方发行版 tag（不修改 remote 配置，不跟进 unstable）
 git fetch https://github.com/looplj/axonhub.git \
-  'refs/tags/v1.0.0-beta*:refs/tags/upstream/v1.0.0-beta*'
+  'refs/tags/v1.0.0-rc.*:refs/tags/upstream/v1.0.0-rc.*'
 
 # 查看本地独有提交（自用增量，相对官方最新发行版）
-git log --oneline upstream/v1.0.0-beta12..自用
+git log --oneline upstream/v1.0.0-rc.5..自用
 
 # 查看官方发行版独有提交（未合并内容）
-git log --oneline 自用..upstream/v1.0.0-beta12
+git log --oneline 自用..upstream/v1.0.0-rc.5
 
 # 查看官方 unstable 未发行代码（仅参考，按约定忽略）
-git log --oneline upstream/v1.0.0-beta12..upstream-tmp/unstable
+git log --oneline upstream/v1.0.0-rc.5..upstream-tmp/unstable
 
 # 查看文件级差异
-git diff upstream/v1.0.0-beta12 自用 --stat
+git diff upstream/v1.0.0-rc.5 自用 --stat
 ```
 
 > 集成未提交时，`自用` 仍指向旧 HEAD；另用 `git diff HEAD` 检查工作树整合内容。只有完成 merge commit 后，上述分支范围才代表本次升级结果。
@@ -210,7 +217,20 @@ git diff upstream/v1.0.0-beta12 自用 --stat
 - **削减与发布**：广告渠道、Zen 及旧 disabled-keys 弹窗不恢复，兼容迁移保持；README 无推广，官方 Docker Hub/unstable workflow 不恢复。官方 Release 的 frontend/goreleaser/desktop 及独立 desktop-release 的 build/notes 都保留或补齐 upstream-owner 守卫。5174/strictPort、air 和自用 Docker workflow 不变。
 - **验证限制**：未运行 lint/build 或桌面打包，也未操作桌面/浏览器。完整前端类型检查有既存错误；仅本次本地差异的 whitespace 检查通过，完整发行差异含上游原样设计技能打包 JS 的 3 处尾随空白，未改写其内嵌字符串。
 
-决策记录：[rc.4 正式发行整合与自用功能保护](.agents/notes/implemented/process/2026-11-15-rc4-release-integration.md)。正式提交前 `git log` 的分支比较仍指旧 HEAD，当前整合用 `git diff HEAD` 与 `MERGE_HEAD` 审核。
+决策记录：[rc.4 正式发行整合与自用功能保护](.agents/notes/implemented/process/2026-11-15-rc4-release-integration.md)。
+
+### 2.11 2026-12-04 对齐官方 v1.0.0-rc.5
+
+**来源**：正式发行 tag `v1.0.0-rc.5@32e476e1c79a548997d7501976c162e94a81afc3`（相对 `v1.0.0-rc.4` 共 **71 个提交**，639 个上游变更文件）。合并前保留本地 `441acd63`（Key Pool 多策略重试排除修复，见 §3.26），并以 `253794a3` 完成挂起的 `bfa1476f` 回退；在干净的 `自用@253794a3` 上使用 `git merge --no-commit --no-ff upstream/v1.0.0-rc.5` 整合，39 个初始冲突文件已全部解决，不跟进 `rc.5..unstable`。工作树版本设为 `v1.0.0-rc.5+azusa.v0.6.13`（当前未提交）。
+
+- **单 Key 额度自动禁用（`#2995`）与定时启停（`#3050`）融合**：按确认同时吸收两项能力并继续排除 `#2453`（`apiKeyAutoDisableMode`、批量规则 mutation 与旧弹窗）。`internal/ent/schema/channel.go` 补齐 `auto_disable_expires_at`（可空时间列）；`DisabledAPIKey` 并存自用 `FailureCount`/`LastFailedAt` 与 `QuotaDisabled`；`channel_apikey_quota.go` 改走渠道分片锁 `svc.channelAPIKeyOpsLock(snapshot.ID)`。
+- **状态归属与人工禁用保护**：手动禁用或命中 Key Pool 失败规则接管 `QuotaDisabled` 密钥时清理 `QuotaDisabled` 并移交所有权，`publishAPIKeyStateChanges` 在同时间戳 `QuotaDisabled` 状态翻转时仍派发 `credential.disabled`。全密钥不可用自动禁用与密钥恢复均避开人工已禁用渠道（`Status == disabled && AutoDisabledAt == nil`）及定时自动禁用窗口（`isScheduledAutoDisabled`），并在状态转移时互清残留的 `AutoDisableExpiresAt` 与 `CooldownUntil`。`ChannelService.RegisterScheduledTasks` 注册全部 4 个定时任务；`webhook_notifier.go` 透传动态 `TriggerType` 并保留 `Trigger.Action`。
+- **SystemOne 与广告渠道策略**：保留常规渠道（含 `anthropic`）挂载 Jev 兼容 `typesafe/systemone` 端点的能力，同时同步上游排除纯 OAuth 渠道 `codex` 与 `github_copilot`（`#3001`）。从新增 `model_pricing_extractor.go` 及其测试中移除 `TypeQiniu`/`TypeQiniuAnthropic`，保持无广告硬约束。
+- **价格、模型与凭证界面**：`UpdateChannelSettingsInput` 并存自用 Key Pool/Codex 模拟/重试/超时与 `SyncModelPrices`（`#3038`）；`CreateModelWithPriceEdits` 保留新建模型默认精确匹配规则注入（§3.18，`#3067`）；价格弹窗在 `#3060` 默认汇率基础上保留 `findCatalogPriceMatch` 分级借价与来源提示（§3.19）。`channels-action-dialog.tsx` 同时保留 Claude Code OAuth 已存凭证保护（`#3061`）、Pool 模式保护及 `scheduledDisable`；修复 `channels.ts` 共享 fragment 三方合并错位；`channels-availability-dialog.tsx` 集成 `CronPicker` 定时启停与自用 API Key 规则编辑器。
+- **路由、GraphQL、流转换与 CI**：`routes.go` 采用支持 `BasePath`（`#3058`）的 Playground 路由并保留 `POST /graphql` 的 `LLMRequestTimeout` 硬上限；`graphql.go` 采用展开 fragment 的 `skipGraphqlTransaction`（`#3059`）并保留全部 CPA 网络操作与 `checkChannelAPIKeys`；`NewTestChannelOrchestrator` 增加 `channelService != nil` 判空守卫。OpenAI 入站流转换统一采用 `isReasoningSignatureEvent`（`#2721`/`#3035`）。新增 `.github/workflows/community-plugins.yml` 的 `dispatch` 任务补齐 `github.repository_owner == 'looplj'` 守卫；README 保持无赞助横幅。
+- **迁移与验证**：`make generate`（重复运行校验和稳定）、`make generate-openapi` 与 `pnpm install --frozen-lockfile` 通过。新增 `rc5_migration_test.go` 验证缺少 `auto_disable_expires_at` 及 6 张新表（插件调度/托管表、请求体分块去重）的 `rc.4` 库升级后保留 CPA、密钥池与冷却状态；根模块、`llm`、桌面模块 `go test ./...` 全通过，社区插件单测 75 通过，前端单测 563 通过（1 跳过），`tsc` 在改动文件零新增错误。**注意：`#2999` 请求体分块去重前向兼容历史行，但生产升级前必须完整备份数据库。**
+
+决策记录：[rc.5 正式发行整合与自用功能保护](.agents/notes/implemented/process/2026-12-04-rc5-release-integration.md)。正式提交前 `git log` 的分支比较仍指 `253794a3`，当前整合用 `git diff HEAD` 与 `MERGE_HEAD` 审核。
 
 ## 3. 自用修改 — 小修改
 
@@ -419,11 +439,19 @@ git diff upstream/v1.0.0-beta12 自用 --stat
 - **不改动**：渠道可见范围（`read_channels` 仍可读全部渠道，见上游 #2565）以及代理、覆盖规则的显示保持上游原样。
 - 回归测试：`internal/server/gql/admin_graphql_apikey_execution_visibility_test.go`。
 
-## 4. 官方差异 — 相对官方发行 tag v1.0.0-rc.4
+### 3.26 Key Pool 多策略重试排除修复（`441acd63`）
 
-本次从 `自用@008ca08e` 整合 rc.4，取舍见 §2.10，115 个正式发行提交见附录 E。整合已由合并提交 `35245033` 纳入 HEAD；用户已批准发版，镜像是否成功发布以对应 Actions run 为准。版本与自用能力保护以本节和 §2.10 为准。
+- **问题**：渠道多 Key 选择分发到六种策略（粘性、随机、固定、优先级、普通轮询、成功轮询）后，池内重试虽然在 `outbound.go` 标记了 `ExcludeChannelAPIKey`，但新策略选择器未读取该排除集合，导致失败 Key 在达到禁用阈值前仍可能被同一次请求的重试重复选中。
+- **修复**：多 Key context provider 保留原策略首选，仅当首选落在本次请求的排除集合中时调用 `channel_apikey_retry.go` 进行请求内备用挑选（不写回粘性缓存或共享游标、不触发全局禁用）；编排层在首次准备池内重试、刷新渠道前锁定重试预算上限，防止异步禁用后的渠道刷新吃掉最后一个备用 Key 的重试机会，并在候选耗尽时可靠进入渠道切换或失败路径。
+- 决策记录与回归测试详见 [Key 池策略与请求内重试排除兼容](.agents/notes/implemented/bug-fix/2026-11-19-key-pool-strategy-retry-exclusion.md)、`internal/server/biz/channel_apikey_retry_test.go` 与 `internal/server/orchestrator/key_pool_strategy_retry_test.go`。
 
-以下 beta12/beta11/beta10 为历史记录，不代表当前整合目标。
+## 4. 官方差异 — 相对官方发行 tag v1.0.0-rc.5
+
+本次从 `自用@253794a3`（保留 `441acd63`，回退 `bfa1476f`）整合官方 `v1.0.0-rc.5@32e476e1`，取舍见 §2.11，71 个正式发行提交见附录 F。当前工作树版本为 `v1.0.0-rc.5+azusa.v0.6.13`，处于未提交合并（`MERGE_HEAD`）状态；尚未提交、打 tag、推送或构建镜像。版本与自用能力保护以本节和 §2.11 为准。
+
+以下 rc.4/beta12/beta11/beta10 为历史记录，不代表当前整合目标。
+
+rc.4 记录：当时从 `自用@008ca08e` 整合 `v1.0.0-rc.4@82442778`，取舍见 §2.10，115 个正式发行提交见附录 E，合并提交 `35245033`，发布 tag `v1.0.0-rc.4+azusa.v0.6.12`（`9dec3c6b`）。
 
 beta12 记录：当时以 `自用@a6f04afb` 整合官方 `v1.0.0-beta12@2b1a0f93` 的 141 个已发行提交，取舍见 2.9 节，完整清单见附录 D。所有自用功能与削减约束继续有效；上游关于 System One 类型限制、渠道表格横向滚动和历史广告枚举的测试按自用契约调整，而不为通过测试恢复被删内容。本次发布以同名 git tag 标识，通过自用 Docker workflow 编译并推送 GHCR；构建是否成功以对应 Actions run 为准。
 
@@ -468,8 +496,8 @@ beta10 记录：本次合并前 `自用` HEAD 为 `14f27870`。官方 `v1.0.0-be
 - **增强部分**：`azusa.v0.x` 为 build metadata（SemVer 规范中不参与版本比较），保证官方发布新版本时更新检查始终正确。
 - **递增规则**：自用功能/修复发版的增强号及幅度由用户决定，没有固定步长；纯跟进官方发行且没有新增自用功能时，可以保留增强号（2026-11-15 本次方案）。正式发布时 VERSION 与完整同名 git tag 对齐；未提交整合可先更新 VERSION，不据此自动创建 tag。
 - **跨官方版本（2026-10-09 定，2026-11-15 补充）**：增强号**不归零**；可按用户批准保留或继续递增。完整版本已因官方部分改变，Docker 新版本标签不冲突，SemVer 忽略 `+azusa` 元数据。
-- **当前发布目标**：`v1.0.0-rc.4+azusa.v0.6.12`，整合提交 `35245033`。用户于 2026-11-15 明确确认创建同名 tag、普通推送及触发 `docker-selfhosted.yml`，发布 `ghcr.io/moyucharm/axonhub:v1.0.0-rc.4_azusa.v0.6.12` 和 `latest`；构建结果以 Actions 为准，不部署。此前已发布状态保留如下。
-- **上次发布状态**：`2026-11-09` 发布版本 `v1.0.0-beta12+azusa.v0.6.12`，按用户要求自用版本末尾数字 +1；基线仍为正式发行 `v1.0.0-beta12@2b1a0f93`。本次包含 CPA Antigravity 独立额度组与窗口优先修复（`1b24212a`）、自动刷新与自动操作解耦及批次连接复用（`2ed1abe8`）。VERSION 与同名 git tag 对齐；推送自用分支和 tag 后通过 `docker-selfhosted.yml` 编译并推送 `ghcr.io/moyucharm/axonhub:v1.0.0-beta12_azusa.v0.6.12` 及 `latest`，构建结果以 GitHub Actions 为准。仅发版与镜像发布，不部署、不操作生产数据库；升级前需备份数据库，旧 Zen 渠道迁移保持 v0.6.11 行为。
+- **当前整合目标**：`v1.0.0-rc.5+azusa.v0.6.13`（基于 `自用@253794a3` 未提交整合官方 `v1.0.0-rc.5@32e476e1`，保留 `441acd63` Key Pool 重试排除修复，完成 `bfa1476f` 回退）。当前仅更新工作树 `internal/build/VERSION` 与文档；合并提交、同名 git tag、推送与 `docker-selfhosted.yml` 镜像构建待用户后续确认，不部署、不操作生产数据库。升级生产环境前须先完整备份数据库。
+- **上次发布状态**：`2026-11-15` 发布版本 `v1.0.0-rc.4+azusa.v0.6.12`（`9dec3c6b`，整合提交 `35245033`，基线 `v1.0.0-rc.4@82442778`），创建同名 tag、普通推送并触发 `docker-selfhosted.yml` 发布 `ghcr.io/moyucharm/axonhub:v1.0.0-rc.4_azusa.v0.6.12` 和 `latest`；更早一轮为 `2026-11-09` 发布的 `v1.0.0-beta12+azusa.v0.6.12`（含 CPA Antigravity 独立额度组修复 `1b24212a` 与自动操作解耦 `2ed1abe8`）。
 
 ### 官方新发行版发布时的升级流程
 
@@ -796,7 +824,7 @@ aa3a265d fix(gemini): accept GenerateContent field aliases (#2798)
 
 ## 附录 E：rc.4 正式发行对齐提交（`v1.0.0-beta12..v1.0.0-rc.4`，115 个）
 
-> 仅包含固定正式 tag 的范围，不包含后续 unstable。当前为未提交合并，决策见 §2.10。
+> 仅包含固定正式 tag 的范围，不包含后续 unstable。决策见 §2.10。
 
 ```
 03ffac6f feat(channels): apply an exchange rate when filling prices from the model library (#2662)
@@ -914,4 +942,82 @@ e3a2b844 docs: add Infistar sponsor to multilingual READMEs
 23893b15 fix(plugins): use nanoid for IDs on insecure HTTP origins (#2992)
 6770e520 refactor(request): persist response headers with terminal update (#2993)
 82442778 fix(codex): allow HTTP model catalogs for local providers (#2994)
+```
+
+## 附录 F：rc.5 正式发行对齐提交（`v1.0.0-rc.4..v1.0.0-rc.5`，71 个）
+
+> 仅包含固定正式 tag 的范围，不包含后续 unstable。当前为未提交合并，决策见 §2.11。
+
+```
+fba2d648 fix(codex): normalize standalone bootstrap outputs for HTTP gateways (#2998)
+77d2f8ff fix(codex): normalize companion page outputs for HTTP gateways (#3000)
+1d934351 feat: show neuralwatt daily free energy quota (#3002)
+dd364d6a fix(responses): keep json in json_object input (#3005)
+451c80ea fix(responses): keep websocket error frame details (#3006)
+fde8c567 fix(responses): map incomplete content_filter to content_filter in non-stream responses (#3008)
+33f76e3c fix(anthropic): map unknown finish reasons to end_turn in non-stream responses (#3007)
+7af565b5 perf(request): deduplicate database request bodies (#2999)
+5f84c955 fix(channels): allow SystemOne endpoints for OpenAI-compatible channels (#3001)
+328b27eb feat(quota): show each API key's quota and disable exhausted keys (#2995)
+a47f4a56 chore(deps): bump go.opentelemetry.io/otel/trace (#3009)
+724fc8cb chore(plugins): add bucket rotate to registry (#3019)
+31a78692 chore: sync model developers data (#3018)
+7a495ed5 fix(ui): scroll long lists clipped by max-height dialogs (#3011) (#3020)
+29f3f5f4 fix(pipeline): preserve content-filtered terminal responses (#3015)
+7be600c6 fix(anthropic): preserve web_search_20260209 tool version and parameters (#3014)
+698c37c3 fix(quota): classify Codex usage 401 as invalid credentials (#3012)
+9829a25a fix(oauth): add bounded backoff and stop auto-refresh on permanent errors (#3013)
+47252799 fix(storage): sanitize unpaired surrogate escapes in JSONB payloads (#3016)
+53d0f0ef feat(channels): add forceArrayStop transform option for strict stop-array upstreams (#3017)
+2f5db37b chore(deps-dev): bump @eslint/js from 9.39.5 to 10.0.1 in /frontend (#3029)
+000ea7ad chore(deps-dev): bump typescript from 5.8.3 to 6.0.3 in /frontend (#3028)
+da98898e chore(deps): bump the shared-go-modules group across 3 directories with 18 updates (#3025)
+a17831df chore(deps): bump actions/download-artifact from 4 to 8 (#3023)
+42765b69 chore(deps): bump actions/upload-artifact from 4 to 7 (#3024)
+b0deb822 chore(deps): bump github.com/openai/openai-go/v3 (#3022)
+2a218f2c chore(deps): bump github.com/cloudflare/circl in /cmd/axonhub-desktop (#3033)
+47442338 chore(deps): bump i18next from 26.7.2 to 27.1.1 in /frontend (#3027)
+ce2ba49f fix(llm/responses): report abnormal terminal status over tool_calls in non-stream responses (#3032)
+68ba9fce chore(deps): bump the npm-minor-patch group across 1 directory with 17 updates (#3026)
+82740464 Revert "docs: add Infistar sponsor to multilingual READMEs"
+7b98b672 docs: add noonoo.ai sponsor
+3b829079 fix: preserve Copilot reasoning signatures and record stream chunks once (#3035)
+fba1a863 fix(openrouter): keep reasoning.summary text from OpenAI reasoning models (#3036)
+9aca39c0 fix(ollama): decode ollama.com streams by API format, not Content-Type (#3037)
+5e31b7f4 feat(server): add configurable upstream stream idle timeout (#2905)
+27134626 fix(ollama): select the stream decoder per request (#3040)
+004ee82a fix(quota): average multi-key window usage in the collapsed view (#3046)
+4af46665 feat: sync channel model prices from endpoints (#3038)
+3fff8b1a fix(gemini): surface mid-stream error chunks from outbound stream (#3048)
+c302d881 fix(prompt-protection): apply rules to tool call arguments (#3044)
+eb020516 fix(xai): strip unsupported penalty/stop params for all grok-4.x reasoning models (#3047)
+e89eaf77 fix(orchestrator): apply reasoning effort mapping to pass-through bodies (#3052)
+fcd1f0a3 feat(channels): scheduled disable and re-enable by cron (#3050)
+daa5d971 fix(codex): replace the hardcoded Codex version in model discovery with npm lookup (#3045)
+2a3e6f3a feat: Serve the AxonHub dashboard and API under a URL prefix (#3058)
+c2826aa4 fix(gc): detach manual cleanup from the GraphQL transaction (#3059)
+c25586d3 chore: read the plugin registry from axonhub-plugins
+f86f7f7d chore: sync model developers data (#3066)
+0a08d645 feat(channels): save a default exchange rate for model prices (#3060)
+2edb4c9a feat(plugins): add gateway server middleware (#3069)
+7468cf8d chore(deps): bump @google/genai in /integration_test/gemini/node (#3076)
+8ef403ea chore(deps): bump @xyflow/react from 12.12.1 to 13.0.2 in /frontend (#3075)
+ab7b9f34 chore(deps): bump react-i18next from 17.1.13 to 18.0.3 in /frontend (#3074)
+287c935b chore(deps): bump actions/setup-go (#3071)
+d94537dd chore(deps): bump the shared-go-modules group across 3 directories with 14 updates (#3072)
+5e56bec2 chore(deps): bump the auxiliary-go-modules group across 2 directories with 2 updates (#3070)
+a609d6e7 chore(deps): bump the npm-minor-patch group across 1 directory with 23 updates (#3077)
+9f5cef8c feat(safeguards): link Codex Guardian reviews to parent requests (#3078)
+85502c5a feat(models): bulk import global models and sync reference prices (#3067)
+022335d3 fix(ollama): send tool_calls finish_reason only on the done chunk of a stream (#3064)
+6d138d10 feat(plugins): add scheduled tasks and dynamic SQL (#3080)
+7dfd509d feat(plugins): add managed tables and page access (#3086)
+3446dcaa feat(plugins): host community plugin source and dispatch releases (#3088)
+e48f2b6d feat(channels): fetch models for Claude Code OAuth channels (#3061)
+c5795678 fix(ollama): forward seed, frequency_penalty and presence_penalty in outbound options (#3083)
+f1e20434 fix(openai): keep the final Gemini stream chunk that carries a thought signature, close #2714 (#2721)
+c140a988 chore: migrate Responses WebSocket transport to coder/websocket (#3091)
+e46f9c1e feat: support watermark prompt_extend parameters for image edit (#3082)
+a5b48237 chore: bump integration tests and examples to Go 1.27.4
+32e476e1 fix: improve security and compatibility
 ```

@@ -371,10 +371,19 @@ test('keeps HTTP-resolved and dual Responses model restrictions unchanged', () =
   assert.equal(translateLegacyCodexModelProtocols({ baseURL: 'wss://proxy.test/codex#', endpoints: [] }, undefined), undefined);
 });
 
-test('keeps the Codex Responses family out of the custom endpoint list, other channels unchanged', () => {
-  assert.deepEqual(getConfigurableApiFormatsForChannelType('codex', configurableFormats), ['openai/chat_completions', 'typesafe/systemone']);
-  assert.deepEqual(getConfigurableApiFormatsForChannelType('openai_responses', configurableFormats), ['openai/chat_completions', 'openai/responses', 'typesafe/systemone']);
-  assert.deepEqual(getConfigurableApiFormatsForChannelType('anthropic', configurableFormats), ['openai/chat_completions', 'openai/responses', 'typesafe/systemone']);
+test('excludes SystemOne from Codex/Copilot and keeps it available on self-hosted channels', () => {
+  assert.deepEqual(getConfigurableApiFormatsForChannelType('codex', configurableFormats), ['openai/chat_completions']);
+  assert.ok(!getConfigurableApiFormatsForChannelType('github_copilot', configurableFormats).includes('typesafe/systemone'));
+  assert.deepEqual(getConfigurableApiFormatsForChannelType('openai_responses', configurableFormats), [
+    'openai/chat_completions',
+    'openai/responses',
+    'typesafe/systemone',
+  ]);
+  assert.deepEqual(getConfigurableApiFormatsForChannelType('anthropic', configurableFormats), [
+    'openai/chat_completions',
+    'openai/responses',
+    'typesafe/systemone',
+  ]);
 });
 
 test('recognizes only the HTTP and WebSocket Responses formats as the Responses family', () => {

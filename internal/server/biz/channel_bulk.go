@@ -185,7 +185,8 @@ func (svc *ChannelService) bulkUpdateChannelStatus(ctx context.Context, ids []in
 		SetStatus(status).
 		ClearCooldownUntil().
 		SetAutoDisableState(objects.ChannelAutoDisableState{}).
-		ClearAutoDisabledAt()
+		ClearAutoDisabledAt().
+		ClearAutoDisableExpiresAt()
 
 	if clearErrorMessage {
 		updater.ClearErrorMessage()

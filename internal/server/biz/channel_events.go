@@ -18,6 +18,9 @@ import (
 const (
 	credentialTriggerManual  = "manual"
 	credentialTriggerExpired = "expired"
+	// credentialTriggerQuota marks a credential event caused by a proactive
+	// provider quota observation rather than by an operator or an HTTP rule.
+	credentialTriggerQuota = "quota"
 )
 
 func (svc *ChannelService) publishChannelAutoEnabled(ctx context.Context, channelID int) {
@@ -100,7 +103,10 @@ func (svc *ChannelService) publishAPIKeyStateChanges(ctx context.Context, before
 	}
 	for _, disabled := range after.DisabledAPIKeys {
 		if slices.ContainsFunc(before.DisabledAPIKeys, func(previous objects.DisabledAPIKey) bool {
-			return previous.Key == disabled.Key && previous.DisabledAt.Equal(disabled.DisabledAt)
+			return previous.Key == disabled.Key &&
+				!previous.IsExpired() &&
+				previous.QuotaDisabled == disabled.QuotaDisabled &&
+				previous.DisabledAt.Equal(disabled.DisabledAt)
 		}) {
 			continue
 		}
@@ -212,13 +218,33 @@ func channelStatusAfterCredentialChange(ch *ent.Channel, disabledKeys []objects.
 	if forceDisabled {
 		return channel.StatusDisabled
 	}
-	if ch.Status == channel.StatusDisabled && ch.ErrorMessage != nil &&
+	// AutoDisabledAt is cleared by every manual status change, so requiring it
+	// keeps a recovered credential from undoing a later manual channel disable
+	// — or reporting the channel as enabled.
+	if ch.Status == channel.StatusDisabled && ch.AutoDisabledAt != nil && ch.ErrorMessage != nil &&
 		strings.HasPrefix(*ch.ErrorMessage, allKeysDisabledErrorPrefix) &&
 		len(ch.Credentials.GetEnabledCredentialRefs(disabledKeys)) > 0 {
 		return channel.StatusEnabled
 	}
 
 	return ch.Status
+}
+
+// channelIsAllKeysDisabled reports whether the channel is in the state this
+// package enters when its last usable credential disappears.
+func channelIsAllKeysDisabled(ch *ent.Channel) bool {
+	return ch != nil && ch.Status == channel.StatusDisabled && ch.AutoDisabledAt != nil &&
+		ch.ErrorMessage != nil && strings.HasPrefix(*ch.ErrorMessage, allKeysDisabledErrorPrefix)
+}
+
+// isScheduledAutoDisabled reports whether the channel is disabled by its
+// wall-clock schedule (the sweep's reason marker, so a scheduled disable
+// never matches channelIsAllKeysDisabled). API-key paths must not take such
+// a disable over: overwriting the reason and clearing the stored re-enable
+// expiry would cancel the planned downtime.
+func isScheduledAutoDisabled(ch *ent.Channel) bool {
+	return ch != nil && ch.Status == channel.StatusDisabled && ch.AutoDisabledAt != nil &&
+		ch.ErrorMessage != nil && *ch.ErrorMessage == scheduledDisableReason
 }
 
 func rfc3339OrNil(value *time.Time) any {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/looplj/axonhub/internal/ent"
@@ -14,16 +13,17 @@ import (
 )
 
 type channelAPIKeyStateMutation struct {
-	credentials         *objects.ChannelCredentials
-	disabledAPIKeys     *[]objects.DisabledAPIKey
-	status              *channel.Status
-	errorMessage        *string
-	clearErrorMessage   bool
-	autoDisabledAt      *time.Time
-	clearAutoDisabledAt bool
-	refreshLocalCache   bool
-	suppressCacheReload bool
-	credentialTrigger   string
+	credentials               *objects.ChannelCredentials
+	disabledAPIKeys           *[]objects.DisabledAPIKey
+	status                    *channel.Status
+	errorMessage              *string
+	clearErrorMessage         bool
+	autoDisabledAt            *time.Time
+	clearAutoDisabledAt       bool
+	clearAutoDisableExpiresAt bool
+	refreshLocalCache         bool
+	suppressCacheReload       bool
+	credentialTrigger         string
 }
 
 func (mutation *channelAPIKeyStateMutation) apply(update *ent.ChannelUpdateOne) *ent.ChannelUpdateOne {
@@ -46,6 +46,9 @@ func (mutation *channelAPIKeyStateMutation) apply(update *ent.ChannelUpdateOne) 
 	} else if mutation.clearAutoDisabledAt {
 		update.ClearAutoDisabledAt()
 	}
+	if mutation.clearAutoDisableExpiresAt {
+		update.ClearAutoDisableExpiresAt()
+	}
 	return update
 }
 
@@ -54,9 +57,7 @@ func shouldRecoverAPIKeyExhaustedChannel(
 	credentials objects.ChannelCredentials,
 	disabledKeys []objects.DisabledAPIKey,
 ) bool {
-	return ch.Status == channel.StatusDisabled &&
-		ch.ErrorMessage != nil &&
-		strings.HasPrefix(*ch.ErrorMessage, allKeysDisabledErrorPrefix) &&
+	return channelIsAllKeysDisabled(ch) &&
 		len(credentials.GetEnabledCredentialRefs(disabledKeys)) > 0
 }
 

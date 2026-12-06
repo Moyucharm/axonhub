@@ -83,6 +83,8 @@ func TestReleaseVertexKeyMutationPreservesProjectBindings(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, created.Credentials.APIKeys, "typed credentials must not be flattened")
 	require.Equal(t, bindings, created.Credentials.VertexAPIKeys)
+	created, err = svc.UpdateChannelStatus(ctx, created.ID, channel.StatusEnabled)
+	require.NoError(t, err)
 
 	_, err = svc.ImportChannelAPIKeys(ctx, created.ID, "unbound-key")
 	require.ErrorContains(t, err, "project and region bindings")
@@ -97,4 +99,110 @@ func TestReleaseVertexKeyMutationPreservesProjectBindings(t *testing.T) {
 	require.Empty(t, updated.Credentials.APIKeys)
 	require.Empty(t, updated.DisabledAPIKeys)
 	require.Equal(t, channel.StatusEnabled, updated.Status)
+}
+
+func TestRC5KeyPoolFailureRuleTakesOverQuotaDisable(t *testing.T) {
+	env := setupQuotaKeyTestEnv(t)
+	ch := env.createOpenCodeChannel(t, quotaTestKeyA, quotaTestKeyB)
+
+	// Poll 1: key A is parked by proactive quota exhaustion.
+	env.server.usage(quotaTestKeyA, 100, 20, 20)
+	env.server.usage(quotaTestKeyB, 10, 20, 20)
+	env.poll(t)
+	require.Equal(t, []string{quotaTestKeyA}, quotaOwnedKeys(env.reload(t, ch.ID)))
+
+	// An in-flight request failure hits self-hosted recordAPIKeyFailure threshold on key A:
+	// ownership must transfer away from quota so a subsequent quota reset cannot re-enable it.
+	count, acted, err := env.channels.recordAPIKeyFailure(
+		env.ctx,
+		ch.ID,
+		quotaTestKeyA,
+		401,
+		"invalid key",
+		apiKeyFailurePolicy{
+			Key:       "rule:401",
+			Threshold: 1,
+			Reason:    "HTTP 401 rule",
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.True(t, acted)
+
+	afterRule := env.reload(t, ch.ID)
+	require.Empty(t, quotaOwnedKeys(afterRule), "error rule must take over quota ownership")
+	require.Len(t, afterRule.DisabledAPIKeys, 1)
+	require.False(t, afterRule.DisabledAPIKeys[0].QuotaDisabled)
+	require.Equal(t, 1, afterRule.DisabledAPIKeys[0].FailureCount)
+
+	// Poll 2: upstream reports key A recovered, but key A must stay disabled under rule ownership.
+	env.server.usage(quotaTestKeyA, 0, 0, 0)
+	env.server.usage(quotaTestKeyB, 15, 20, 20)
+	env.poll(t)
+
+	afterRecovery := env.reload(t, ch.ID)
+	require.Equal(t, []string{quotaTestKeyB}, enabledKeysOf(afterRecovery))
+	require.Len(t, afterRecovery.DisabledAPIKeys, 1)
+	require.Equal(t, quotaTestKeyA, afterRecovery.DisabledAPIKeys[0].Key)
+	require.False(t, afterRecovery.DisabledAPIKeys[0].QuotaDisabled)
+}
+
+func TestRC5ScheduledDisableClearsSelfHostedCooldownAndResistsAllKeysTakeover(t *testing.T) {
+	svc, client := setupTestChannelService(t)
+	defer client.Close()
+	ctx := channelAutoPriceTestContext(client)
+
+	created, err := svc.CreateChannel(ctx, ent.CreateChannelInput{
+		Type:            channel.TypeOpenai,
+		Name:            "rc5-scheduled-cooldown",
+		BaseURL:         lo.ToPtr("https://relay.example.com/v1"),
+		Credentials:     objects.ChannelCredentials{Mode: objects.APIKeyModePool, APIKeys: []string{"key-1", "key-2"}},
+		SupportedModels: []string{"gpt-test"},
+		Policies: &objects.ChannelPolicies{
+			ScheduledDisable: &objects.ChannelScheduledDisable{
+				DisableCron:  "0 2 * * *",
+				ReenableMode: "opposite",
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	cooldownUntil := time.Date(2026, 12, 4, 2, 30, 0, 0, time.UTC)
+	created = client.Channel.UpdateOneID(created.ID).
+		SetStatus(channel.StatusEnabled).
+		SetCooldownUntil(cooldownUntil).
+		SaveX(ctx)
+
+	// Disable sweep fires at 02:00 UTC: channel enters scheduled downtime and drops stale cooldown.
+	disableTick := time.Date(2026, 12, 4, 2, 0, 15, 0, time.UTC)
+	changed, err := svc.sweepChannelScheduledDisable(ctx, created.ID, disableTick)
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	duringDowntime := client.Channel.GetX(ctx, created.ID)
+	require.Equal(t, channel.StatusDisabled, duringDowntime.Status)
+	require.Nil(t, duringDowntime.CooldownUntil, "scheduled disable must clear stale cooldown timestamp")
+	require.NotNil(t, duringDowntime.AutoDisableExpiresAt)
+	plannedExpiry := *duringDowntime.AutoDisableExpiresAt
+
+	// Disabling every key in the pool during planned downtime must not overwrite the schedule's marker/expiry.
+	require.NoError(t, svc.DisableSelectedAPIKeys(ctx, created.ID, []string{"key-1", "key-2"}))
+	afterKeyDisable := client.Channel.GetX(ctx, created.ID)
+	require.Equal(t, scheduledDisableReason, *afterKeyDisable.ErrorMessage)
+	require.NotNil(t, afterKeyDisable.AutoDisableExpiresAt)
+	require.True(t, plannedExpiry.Equal(*afterKeyDisable.AutoDisableExpiresAt))
+
+	// Re-enable one key and advance past the opposite-mode expiry (03:00 UTC): channel re-enables cleanly.
+	require.NoError(t, svc.EnableAPIKey(ctx, created.ID, "key-1"))
+	reenableTick := plannedExpiry.Add(time.Minute)
+	changed, err = svc.sweepChannelScheduledDisable(ctx, created.ID, reenableTick)
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	recovered := client.Channel.GetX(ctx, created.ID)
+	require.Equal(t, channel.StatusEnabled, recovered.Status)
+	require.Nil(t, recovered.ErrorMessage)
+	require.Nil(t, recovered.AutoDisabledAt)
+	require.Nil(t, recovered.AutoDisableExpiresAt)
+	require.Nil(t, recovered.CooldownUntil)
 }

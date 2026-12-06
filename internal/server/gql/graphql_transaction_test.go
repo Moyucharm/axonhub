@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/99designs/gqlgen/client"
+	"github.com/99designs/gqlgen/graphql"
 	"github.com/stretchr/testify/require"
 	"github.com/vektah/gqlparser/v2/ast"
 	"github.com/vektah/gqlparser/v2/parser"
@@ -155,10 +156,16 @@ func TestCPANetworkMutationsSkipOuterTransactionThroughAliases(t *testing.T) {
 		t.Run(field, func(t *testing.T) {
 			doc, err := parser.ParseQuery(&ast.Source{Input: "mutation CustomName { renamed: " + field + " }"})
 			require.NoError(t, err)
-			require.True(t, skipGraphqlTransaction(doc.Operations[0]))
+			require.True(t, skipGraphqlTransaction(&graphql.OperationContext{Doc: doc, Operation: doc.Operations[0]}))
+
+			fragDoc, err := parser.ParseQuery(&ast.Source{
+				Input: "mutation FragOp { ...CPAFields } fragment CPAFields on Mutation { " + field + " }",
+			})
+			require.NoError(t, err)
+			require.True(t, skipGraphqlTransaction(&graphql.OperationContext{Doc: fragDoc, Operation: fragDoc.Operations[0]}))
 		})
 	}
 	doc, err := parser.ParseQuery(&ast.Source{Input: "mutation { deleteCPAInstance }"})
 	require.NoError(t, err)
-	require.False(t, skipGraphqlTransaction(doc.Operations[0]), "database-only mutations keep transactions")
+	require.False(t, skipGraphqlTransaction(&graphql.OperationContext{Doc: doc, Operation: doc.Operations[0]}), "database-only mutations keep transactions")
 }

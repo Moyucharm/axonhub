@@ -78,20 +78,38 @@ func (svc *ChannelService) disableAPIKeys(
 	}
 
 	disabledCount := 0
-	channelDisabled := false
+	autoDisabled := false
 	var disabledEvent *ChannelAutoDisabledEvent
 	changed, err := svc.mutateChannelAPIKeyState(ctx, channelID, func(ch *ent.Channel) (*channelAPIKeyStateMutation, error) {
+		configuredSet := make(map[string]struct{})
+		for _, key := range ch.Credentials.GetAllCredentialRefs() {
+			configuredSet[key] = struct{}{}
+		}
+
 		activeDisabledKeys := lo.Filter(ch.DisabledAPIKeys, func(dk objects.DisabledAPIKey, _ int) bool {
 			return !dk.IsExpired()
 		})
+		// An explicit disable request owns the record from now on. An existing
+		// quota-owned record for a configured key is replaced with the requested
+		// reason/error/expiry so a manual, plugin or HTTP-error-rule action
+		// transfers ownership away from the quota reconciler; any other existing
+		// record keeps this call idempotent.
 		disabledSet := make(map[string]struct{}, len(activeDisabledKeys))
+		newDisabledKeys := make([]objects.DisabledAPIKey, 0, len(activeDisabledKeys)+len(keysToDisable))
 		for _, disabled := range activeDisabledKeys {
+			_, requested := keysToDisable[disabled.Key]
+			_, configured := configuredSet[disabled.Key]
+			if disabled.QuotaDisabled && requested && configured {
+				continue
+			}
+			newDisabledKeys = append(newDisabledKeys, disabled)
 			disabledSet[disabled.Key] = struct{}{}
 		}
 
 		now := time.Now()
-		newDisabledKeys := cloneDisabledAPIKeys(activeDisabledKeys)
 		disabledCount = 0
+		autoDisabled = false
+		disabledEvent = nil
 		for _, key := range ch.Credentials.GetAllCredentialRefs() {
 			if _, requested := keysToDisable[key]; !requested {
 				continue
@@ -118,18 +136,27 @@ func (svc *ChannelService) disableAPIKeys(
 			disabledSet[key] = struct{}{}
 			disabledCount++
 		}
-		if disabledCount == 0 && len(activeDisabledKeys) == len(ch.DisabledAPIKeys) {
+		if disabledCount == 0 && len(newDisabledKeys) == len(ch.DisabledAPIKeys) {
 			return nil, nil
 		}
 
-		channelDisabled = len(ch.Credentials.GetEnabledCredentialRefs(newDisabledKeys)) == 0
+		channelDisabled := len(ch.Credentials.GetEnabledCredentialRefs(newDisabledKeys)) == 0
+		// Taking over the last key of a channel an operator already disabled must not
+		// restamp the auto-disable markers: they are what allows a later recovery to
+		// enable the channel and report it as enabled. A scheduled disable is owned
+		// by its schedule until the stored re-enable expiry, so it is never taken
+		// over (doing so would clear the planned downtime).
+		autoDisabled = channelDisabled &&
+			!isScheduledAutoDisabled(ch) &&
+			(ch.Status == channel.StatusEnabled || ch.AutoDisabledAt != nil)
 		mutation := &channelAPIKeyStateMutation{disabledAPIKeys: &newDisabledKeys}
-		if channelDisabled {
+		if autoDisabled {
 			status := channel.StatusDisabled
 			errorMessage := fmt.Sprintf("%s (last error: %d)", allKeysDisabledErrorPrefix, errorCode)
 			mutation.status = &status
 			mutation.errorMessage = &errorMessage
 			mutation.autoDisabledAt = &now
+			mutation.clearAutoDisableExpiresAt = true
 			mutation.refreshLocalCache = true
 			disabledEvent = &ChannelAutoDisabledEvent{
 				ChannelID:       ch.ID,
@@ -156,7 +183,7 @@ func (svc *ChannelService) disableAPIKeys(
 		log.Int("error_code", errorCode),
 		log.Int("count", disabledCount),
 	)
-	if channelDisabled {
+	if autoDisabled {
 		log.Warn(ctx, "Channel disabled because all API keys are disabled", log.Int("channel_id", channelID))
 		if disabledEvent != nil {
 			svc.asyncNotifyChannelAutoDisabled(ctx, *disabledEvent)
@@ -211,6 +238,7 @@ func (svc *ChannelService) enableAPIKeys(ctx context.Context, channelID int, key
 			mutation.status = &status
 			mutation.clearErrorMessage = true
 			mutation.clearAutoDisabledAt = true
+			mutation.clearAutoDisableExpiresAt = true
 			mutation.refreshLocalCache = true
 		}
 		return mutation, nil
@@ -281,6 +309,7 @@ func (svc *ChannelService) ImportChannelAPIKeys(ctx context.Context, channelID i
 			mutation.status = &status
 			mutation.clearErrorMessage = true
 			mutation.clearAutoDisabledAt = true
+			mutation.clearAutoDisableExpiresAt = true
 			mutation.refreshLocalCache = true
 		}
 		return mutation, nil
@@ -449,6 +478,7 @@ func (svc *ChannelService) DeleteDisabledAPIKeys(ctx context.Context, channelID 
 			mutation.status = &status
 			mutation.clearErrorMessage = true
 			mutation.clearAutoDisabledAt = true
+			mutation.clearAutoDisableExpiresAt = true
 			mutation.refreshLocalCache = true
 		}
 		return mutation, nil
@@ -487,7 +517,7 @@ func (svc *ChannelService) recordAPIKeyFailure(
 			return nil, nil
 		}
 		if lo.ContainsBy(ch.DisabledAPIKeys, func(disabled objects.DisabledAPIKey) bool {
-			return disabled.Key == key && !disabled.IsExpired()
+			return disabled.Key == key && !disabled.IsExpired() && !disabled.QuotaDisabled
 		}) {
 			count = 0
 			for _, state := range ch.Credentials.APIKeyStates {
@@ -524,6 +554,11 @@ func (svc *ChannelService) recordAPIKeyFailure(
 			return !disabled.IsExpired()
 		})
 		acted = count >= policy.Threshold
+		if acted {
+			disabledKeys = lo.Reject(disabledKeys, func(disabled objects.DisabledAPIKey, _ int) bool {
+				return disabled.Key == key && disabled.QuotaDisabled
+			})
+		}
 		if acted && policy.DeleteOnThreshold && len(credentials.GetAllAPIKeys()) > 1 {
 			credentials.APIKeys = lo.Reject(credentials.APIKeys, func(candidate string, _ int) bool {
 				return candidate == key
@@ -561,14 +596,18 @@ func (svc *ChannelService) recordAPIKeyFailure(
 			suppressCacheReload: !acted,
 		}
 		channelDisabled := acted && len(credentials.GetEnabledCredentialRefs(disabledKeys)) == 0
+		autoDisable := channelDisabled &&
+			!isScheduledAutoDisabled(ch) &&
+			(ch.Status == channel.StatusEnabled || ch.AutoDisabledAt != nil)
 		if acted {
 			mutation.disabledAPIKeys = &disabledKeys
-			if channelDisabled {
+			if autoDisable {
 				status := channel.StatusDisabled
 				errorMessage := fmt.Sprintf("%s (last error: %d)", allKeysDisabledErrorPrefix, errorCode)
 				mutation.status = &status
 				mutation.errorMessage = &errorMessage
 				mutation.autoDisabledAt = &now
+				mutation.clearAutoDisableExpiresAt = true
 				mutation.refreshLocalCache = true
 			}
 		}
@@ -824,6 +863,7 @@ func (svc *ChannelService) cleanupChannelExpiredDisabledAPIKeys(ctx context.Cont
 			mutation.status = &status
 			mutation.clearErrorMessage = true
 			mutation.clearAutoDisabledAt = true
+			mutation.clearAutoDisableExpiresAt = true
 		}
 		return mutation, nil
 	})

@@ -47,7 +47,25 @@ func TestChannelEndpoint_TypesafeStrictness(t *testing.T) {
 	err = validateEndpointsForChannelType(channel.TypeAnthropic, anthropicWithSystemOne)
 	require.NoError(t, err)
 
-	// 6. Default endpoints for TypeSafe channel must only be typesafe/systemone
+	// 6. Codex has OpenAI endpoints but must not expose SystemOne.
+	codexWithSystemOne := []objects.ChannelEndpoint{
+		{APIFormat: llm.APIFormatOpenAIResponse.String()},
+		{APIFormat: llm.APIFormatTypeSafeSystemOne.String()},
+	}
+	err = validateEndpointsForChannelType(channel.TypeCodex, codexWithSystemOne)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "Codex")
+
+	// 7. OAuth-only GitHub Copilot channels must not accept an API-key SystemOne endpoint.
+	copilotWithSystemOne := []objects.ChannelEndpoint{
+		{APIFormat: llm.APIFormatOpenAIChatCompletion.String()},
+		{APIFormat: llm.APIFormatTypeSafeSystemOne.String()},
+	}
+	err = validateEndpointsForChannelType(channel.TypeGithubCopilot, copilotWithSystemOne)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "GitHub Copilot")
+
+	// 8. Default endpoints for TypeSafe channel must only be typesafe/systemone
 	defaults := DefaultEndpointsForChannelType(channel.TypeTypesafe)
 	require.Len(t, defaults, 1)
 	require.Equal(t, llm.APIFormatTypeSafeSystemOne.String(), defaults[0].APIFormat)

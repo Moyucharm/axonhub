@@ -212,7 +212,8 @@ func (svc *ChannelService) persistChannelFailure(
 				update.SetStatus(channel.StatusDisabled).
 					SetErrorMessage(deriveErrorMessage(perf.ResponseStatusCode)).
 					ClearCooldownUntil().
-					SetAutoDisabledAt(now)
+					SetAutoDisabledAt(now).
+					ClearAutoDisableExpiresAt()
 			default:
 				return nil, 0, false, time.Time{}, fmt.Errorf("unsupported channel auto-disable action %q", policy.Action)
 			}

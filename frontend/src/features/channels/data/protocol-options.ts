@@ -58,15 +58,18 @@ export function getApiFormatsForProvider(provider: string, configs: ProtocolConf
  * Native video is available as a custom endpoint on every ZenMux channel type.
  * The OpenAI Decisions endpoint is opt-in for the OpenAI channel only; the
  * backend still accepts manual configuration for other channel types.
- * TypeSafe channels only speak System One, while any other channel may expose
- * a Jev-compatible typesafe/systemone endpoint.
+ * Codex Responses endpoints are managed by the WebSocket checkbox instead.
+ * TypeSafe channels only speak System One, while any other channel (except Codex
+ * and GitHub Copilot) may expose a Jev-compatible typesafe/systemone endpoint.
  * Other custom endpoint formats remain available everywhere.
  */
 export function getConfigurableApiFormatsForChannelType(channelType: ChannelType, configurableFormats: readonly string[]): string[] {
   if (channelType === 'typesafe') {
     return ['typesafe/systemone'];
   }
+  const supportsSystemOne = channelType !== 'codex' && channelType !== 'github_copilot';
   const filtered = configurableFormats
+    .filter((format) => supportsSystemOne || format !== 'typesafe/systemone')
     .filter((format) => channelType === 'openai' || format !== 'openai/decisions')
     .filter((format) => channelType !== 'codex' || !isResponsesFamilyFormat(format));
   if (['zenmux', 'zenmux_responses', 'zenmux_anthropic', 'zenmux_gemini', 'zenmux_video'].includes(channelType)) {

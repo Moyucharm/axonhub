@@ -38,12 +38,16 @@ func TestChannelFrontendOperationsAfterReleaseMerge(t *testing.T) {
 	}
 
 	fragment := constants["CHANNEL_FIELDS_FRAGMENT"]
-	for _, field := range []string{"apiKeyPool", "codexSimulation", "apiKeyStates", "cooldownUntil", "rateLimit", "vertexApiKeys", "maxSingleChannelRetries", "responseTimeout"} {
+	for _, field := range []string{
+		"apiKeyPool", "codexSimulation", "apiKeyStates", "cooldownUntil", "rateLimit",
+		"vertexApiKeys", "maxSingleChannelRetries", "responseTimeout",
+		"scheduledDisable", "isOAuth", "quotaDisabled", "syncModelPrices",
+	} {
 		require.Contains(t, fragment, field)
 	}
 
 	patch := schema.Types["UpdateChannelSettingsInput"]
-	for _, field := range []string{"apiKeyPool", "codexSimulation", "maxSingleChannelRetries", "responseTimeout"} {
+	for _, field := range []string{"apiKeyPool", "codexSimulation", "maxSingleChannelRetries", "responseTimeout", "syncModelPrices"} {
 		require.NotNil(t, patch.Fields.ForName(field), "settings patch must retain %s", field)
 	}
 }

@@ -34,11 +34,22 @@ const priceItemCodes = ['prompt_tokens', 'completion_tokens', 'prompt_cached_tok
 const pricingModes = ['flat_fee', 'usage_per_unit', 'usage_tiered', 'usage_volume'] as const;
 const promptWriteCacheVariantCodes = ['five_min', 'one_hour'] as const;
 
-// Default exchange rate applied when filling prices from the model library.
-// Library prices are in USD/MTok; 7.14 (exactly 50/7) matches the official
-// CNY prices (deepseek-chat 0.14/0.28/0.0028 -> CNY 1 / 2 / 0.02).
-// Not persisted: the dialog resets to the default on every open.
-const DEFAULT_EXCHANGE_RATE = 7.14;
+// Original USD-to-CNY fallback for prices from the model library.
+const FALLBACK_EXCHANGE_RATE = 7.14;
+const EXCHANGE_RATE_STORAGE_KEY = 'channels-model-price-default-exchange-rate';
+
+function isValidDefaultExchangeRate(rate: unknown): rate is number {
+  return typeof rate === 'number' && Number.isFinite(rate) && rate > 0;
+}
+
+function readDefaultExchangeRate(): number {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(EXCHANGE_RATE_STORAGE_KEY) ?? 'null');
+    return isValidDefaultExchangeRate(stored) ? stored : FALLBACK_EXCHANGE_RATE;
+  } catch {
+    return FALLBACK_EXCHANGE_RATE;
+  }
+}
 
 const createPriceFormSchema = (t: (key: string) => string) =>
   z
@@ -50,8 +61,12 @@ const createPriceFormSchema = (t: (key: string) => string) =>
             items: z.array(
               z.object({
                 itemCode: z.enum(priceItemCodes),
+                // An empty mode is legal on cache-write items whose 5m/1h variants carry the rates.
                 pricing: z.object({
-                  mode: z.enum(pricingModes),
+                  mode: z
+                    .union([z.enum(pricingModes), z.literal('')])
+                    .optional()
+                    .nullable(),
                   flatFee: z.string().optional().nullable(),
                   usagePerUnit: z.string().optional().nullable(),
                   usageTiered: z
@@ -120,7 +135,11 @@ const createPriceFormSchema = (t: (key: string) => string) =>
                       z.object({
                         itemCode: z.enum(priceItemCodes),
                         pricing: z.object({
-                          mode: z.enum(pricingModes),
+                          // An empty mode is legal on cache-write items whose 5m/1h variants carry the rates.
+                          mode: z
+                            .union([z.enum(pricingModes), z.literal('')])
+                            .optional()
+                            .nullable(),
                           flatFee: z.string().optional().nullable(),
                           usagePerUnit: z.string().optional().nullable(),
                           usageTiered: z
@@ -152,7 +171,7 @@ const createPriceFormSchema = (t: (key: string) => string) =>
         pricePerUnit?: string;
       };
       type PricingLike = {
-        mode?: (typeof pricingModes)[number];
+        mode?: (typeof pricingModes)[number] | '' | null;
         flatFee?: string | null;
         usagePerUnit?: string | null;
         usageTiered?: {
@@ -163,6 +182,7 @@ const createPriceFormSchema = (t: (key: string) => string) =>
       const validatePricing = (pricing: PricingLike | null | undefined, pathPrefix: Array<string | number>) => {
         const requiredMsg = t('price.validation.priceRequired');
         const { mode, flatFee, usagePerUnit, usageTiered } = pricing || {};
+        if (!mode) return;
         if (mode === 'flat_fee' && !flatFee?.trim()) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
@@ -339,7 +359,7 @@ function mapPriceToForm(price: ModelPrice): PriceFormData['prices'][number]['pri
     items: price.items.map((item) => ({
       itemCode: item.itemCode,
       pricing: {
-        mode: item.pricing.mode,
+        mode: item.pricing.mode ?? '',
         flatFee: item.pricing.flatFee?.toString() || '',
         usagePerUnit: item.pricing.usagePerUnit?.toString() || '',
         usageTiered: item.pricing.usageTiered
@@ -383,7 +403,7 @@ function mapPriceToForm(price: ModelPrice): PriceFormData['prices'][number]['pri
             items: o.items.map((item) => ({
               itemCode: item.itemCode,
               pricing: {
-                mode: item.pricing.mode,
+                mode: item.pricing.mode ?? '',
                 flatFee: item.pricing.flatFee?.toString() || '',
                 usagePerUnit: item.pricing.usagePerUnit?.toString() || '',
                 usageTiered: item.pricing.usageTiered
@@ -785,7 +805,7 @@ export function ChannelsModelPriceDialog() {
   const [selectedProviderId, setSelectedProviderId] = useState<string>('');
   const [selectedModelId, setSelectedModelId] = useState<string>('');
   const [multiplier, setMultiplier] = useState<number>(1);
-  const [exchangeRate, setExchangeRate] = useState<number>(DEFAULT_EXCHANGE_RATE);
+  const [exchangeRate, setExchangeRate] = useState<number>(FALLBACK_EXCHANGE_RATE);
 
   useEffect(() => {
     if (!isOpen || !providersData) return;
@@ -795,13 +815,21 @@ export function ChannelsModelPriceDialog() {
     setMultiplier(1);
   }, [defaultProviderId, isOpen, providersData]);
 
-  // Reset the exchange rate only when the dialog opens. A separate effect keeps
-  // late-arriving provider data from overwriting a rate the user already typed.
+  // Read once per open so a late catalog response preserves the user's current input.
   useEffect(() => {
     if (isOpen) {
-      setExchangeRate(DEFAULT_EXCHANGE_RATE);
+      setExchangeRate(readDefaultExchangeRate());
     }
   }, [isOpen]);
+
+  function saveDefaultExchangeRate() {
+    try {
+      localStorage.setItem(EXCHANGE_RATE_STORAGE_KEY, JSON.stringify(exchangeRate));
+      toast.success(t('price.apply.defaultExchangeRateSaved', { rate: exchangeRate }));
+    } catch {
+      toast.error(t('price.apply.defaultExchangeRateSaveFailed'));
+    }
+  }
 
   const providerModels = useMemo(() => {
     if (!selectedProviderId || !providersData) return [];
@@ -1229,7 +1257,6 @@ export function ChannelsModelPriceDialog() {
         dropPriceSource(previousModelId);
       }
       if (!modelId || !providersData) return;
-
       const preferredProviderId = defaultProviderId && providersData.providers[defaultProviderId] ? defaultProviderId : selectedProviderId;
       const match = findCatalogPriceMatch(providersData, modelId, preferredProviderId);
 
@@ -1502,11 +1529,9 @@ export function ChannelsModelPriceDialog() {
           <form onSubmit={form.handleSubmit(onSubmit, onSubmitError)} className='flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'>
             <Card className='mb-4 max-h-[15vh] shrink-0 overflow-y-auto md:max-h-none md:overflow-visible'>
               <CardContent className='pt-0 md:pt-4'>
-                <div className='mb-3 text-xs text-muted-foreground'>
-                  {t('price.apply.usdHint')}
-                </div>
-                <div className='grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_80px_80px_auto] md:items-end'>
-                  <div className='min-w-0'>
+                <div className='text-muted-foreground mb-3 text-xs'>{t('price.apply.usdHint')}</div>
+                <div className='grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_80px_auto_auto] md:items-end'>
+                  <div className='min-w-0' data-testid='price-provider'>
                     <FormLabel className='text-sm'>{t('price.apply.provider')}</FormLabel>
                     <AutoCompleteSelect
                       selectedValue={selectedProviderId}
@@ -1548,15 +1573,31 @@ export function ChannelsModelPriceDialog() {
                     />
                   </div>
                   <div className='min-w-0'>
-                    <FormLabel className='text-sm'>{t('price.apply.exchangeRate')}</FormLabel>
-                    <Input
-                      type='number'
-                      value={exchangeRate}
-                      onChange={(e) => setExchangeRate(parseFloat(e.target.value) || 0)}
-                      className='h-8'
-                      step='any'
-                      min='0'
-                    />
+                    <FormLabel htmlFor='channel-price-exchange-rate' className='text-sm'>
+                      {t('price.apply.exchangeRate')}
+                    </FormLabel>
+                    <div className='flex items-center gap-1'>
+                      <Input
+                        id='channel-price-exchange-rate'
+                        data-testid='price-exchange-rate'
+                        type='number'
+                        value={exchangeRate}
+                        onChange={(e) => setExchangeRate(parseFloat(e.target.value) || 0)}
+                        className='h-8 md:w-20'
+                        step='any'
+                        min='0'
+                      />
+                      <Button
+                        type='button'
+                        variant='outline'
+                        size='sm'
+                        data-testid='price-set-default-exchange-rate'
+                        disabled={!isValidDefaultExchangeRate(exchangeRate)}
+                        onClick={saveDefaultExchangeRate}
+                      >
+                        {t('price.apply.setDefaultExchangeRate')}
+                      </Button>
+                    </div>
                   </div>
                   <div className='flex gap-2'>
                     <Button
@@ -1632,11 +1673,7 @@ export function ChannelsModelPriceDialog() {
                 )}
               </CardContent>
             </Card>
-            <div
-              ref={priceListRef}
-              data-testid='price-list'
-              className='min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden pt-4 pr-4'
-            >
+            <div ref={priceListRef} data-testid='price-list' className='min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-4 pr-4'>
               {fields.length === 0 && !isLoading && (
                 <div className='text-muted-foreground flex flex-col items-center justify-center py-12'>
                   <p>{t('price.noPrices')}</p>

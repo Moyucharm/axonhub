@@ -6,14 +6,17 @@ import { IconPlus, IconTrash } from '@tabler/icons-react';
 import { Info } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { type ScheduledDisableFormValue, serializeScheduledDisable, toScheduledDisableFormValue } from '../data/auto-disable';
 import { useUpdateChannel } from '../data/channels';
 import { apiKeyAutoDisableRuleFormSchema, Channel } from '../data/schema';
 
@@ -92,12 +95,91 @@ function HelpTooltip({ children }: { children: React.ReactNode }) {
   );
 }
 
+type CronPickerValue = '' | 'none' | 'opposite' | (typeof CRON_PRESETS)[number] | 'custom';
+
+interface CronPickerProps {
+  /** '' (unconfigured), a preset expression, 'custom', or a component-specific option value (e.g. 'none', 'opposite'). */
+  selection: CronPickerValue;
+  customValue: string;
+  onSelectionChange: (value: CronPickerValue) => void;
+  onCustomValueChange: (value: string) => void;
+  placeholder: string;
+  ariaLabel: string;
+  testId?: string;
+  /** Extra options rendered before the presets, e.g. the "opposite" re-enable. */
+  extraOptions?: { value: string; label: string }[];
+}
+
+function CronPicker({
+  selection,
+  customValue,
+  onSelectionChange,
+  onCustomValueChange,
+  placeholder,
+  ariaLabel,
+  testId,
+  extraOptions = [],
+}: CronPickerProps) {
+  const { t } = useTranslation();
+  const isCustom = selection === 'custom';
+
+  return (
+    <div className='space-y-2'>
+      <div className='flex gap-2'>
+        {/* The dropdown stays visible in custom mode (pinned to the custom
+            item) so a preset, "none" or "opposite" can be picked without
+            clearing the custom cron first. */}
+        <Select value={isCustom ? 'custom' : selection} onValueChange={(value) => onSelectionChange(value as CronPickerValue)}>
+          <SelectTrigger className={cn('shrink-0', isCustom && 'w-28')}>
+            <SelectValue placeholder={placeholder} />
+          </SelectTrigger>
+          <SelectContent>
+            {extraOptions.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+            {CRON_PRESETS.map((expr) => (
+              <SelectItem key={expr} value={expr}>
+                {t(CRON_PRESET_LABEL_KEYS[expr])}
+              </SelectItem>
+            ))}
+            <SelectItem value='custom'>{t('channels.dialogs.apiKeyRules.fields.cronCustom')}</SelectItem>
+          </SelectContent>
+        </Select>
+        {isCustom && (
+          <Input
+            data-testid={testId}
+            className='min-w-0 flex-1 font-mono'
+            aria-label={ariaLabel}
+            value={customValue}
+            placeholder={placeholder}
+            onChange={(event) => onCustomValueChange(event.target.value)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ChannelsAvailabilityDialog({ open, onOpenChange, currentRow, onChannelChange }: Props) {
   const { t } = useTranslation();
   const updateChannel = useUpdateChannel();
   const currentPolicies = currentRow.policies ?? null;
   const [customDurationModes, setCustomDurationModes] = useState<Record<string, true>>({});
   const [customCronModes, setCustomCronModes] = useState<Record<string, true>>({});
+  const [schedule, setSchedule] = useState<ScheduledDisableFormValue>(() =>
+    toScheduledDisableFormValue(currentPolicies?.scheduledDisable)
+  );
+  const [customDisableCron, setCustomDisableCron] = useState(
+    () => schedule.disableCron !== '' && !CRON_PRESETS.includes(schedule.disableCron as (typeof CRON_PRESETS)[number])
+  );
+  const [customReenableCron, setCustomReenableCron] = useState(
+    () =>
+      schedule.reenableMode === 'cron' &&
+      schedule.reenableCron !== '' &&
+      !CRON_PRESETS.includes(schedule.reenableCron as (typeof CRON_PRESETS)[number])
+  );
 
   const toFormValues = useCallback((): FormValues => {
     return {
@@ -129,8 +211,16 @@ export function ChannelsAvailabilityDialog({ open, onOpenChange, currentRow, onC
       setCustomDurationModes({});
       setCustomCronModes({});
       form.reset(toFormValues());
+      const next = toScheduledDisableFormValue(currentRow.policies?.scheduledDisable);
+      setSchedule(next);
+      setCustomDisableCron(next.disableCron !== '' && !CRON_PRESETS.includes(next.disableCron as (typeof CRON_PRESETS)[number]));
+      setCustomReenableCron(
+        next.reenableMode === 'cron' &&
+          next.reenableCron !== '' &&
+          !CRON_PRESETS.includes(next.reenableCron as (typeof CRON_PRESETS)[number])
+      );
     }
-  }, [form, open, toFormValues]);
+  }, [currentRow.policies?.scheduledDisable, form, open, toFormValues]);
 
   const setModeFlag = useCallback(
     (setter: React.Dispatch<React.SetStateAction<Record<string, true>>>, fieldID: string, enabled: boolean) => {
@@ -158,6 +248,7 @@ export function ChannelsAvailabilityDialog({ open, onOpenChange, currentRow, onC
         disableUntilCron: rule.action === 'disable_until_cron' ? (rule.disableUntilCron?.trim() || null) : null,
         disableUntilTimezone: rule.action === 'disable_until_cron' ? (rule.disableUntilTimezone?.trim() || null) : null,
       }));
+      const scheduledDisable = serializeScheduledDisable(schedule);
 
       try {
         const updatedChannel = await updateChannel.mutateAsync({
@@ -168,6 +259,7 @@ export function ChannelsAvailabilityDialog({ open, onOpenChange, currentRow, onC
               stream: currentPolicies?.stream,
               channelAutoDisable: currentPolicies?.channelAutoDisable,
               apiKeyAutoDisableRules: rules.length > 0 ? rules : null,
+              scheduledDisable,
             },
           },
         });
@@ -178,7 +270,7 @@ export function ChannelsAvailabilityDialog({ open, onOpenChange, currentRow, onC
         // useUpdateChannel reports the request error.
       }
     },
-    [currentPolicies?.channelAutoDisable, currentPolicies?.stream, currentRow.id, onChannelChange, onOpenChange, t, updateChannel]
+    [currentPolicies?.channelAutoDisable, currentPolicies?.stream, currentRow.id, onChannelChange, onOpenChange, schedule, t, updateChannel]
   );
 
   return (
@@ -196,119 +288,69 @@ export function ChannelsAvailabilityDialog({ open, onOpenChange, currentRow, onC
         <Form {...form}>
           <form className='space-y-4' onSubmit={form.handleSubmit(onSubmit)}>
             <div className='space-y-4'>
-                {ruleFields.length === 0 && (
-                  <div className='text-muted-foreground rounded-md border border-dashed p-6 text-center text-sm'>
-                    {t('channels.dialogs.apiKeyRules.empty')}
-                  </div>
-                )}
+              {ruleFields.length === 0 && (
+                <div className='text-muted-foreground rounded-md border border-dashed p-6 text-center text-sm'>
+                  {t('channels.dialogs.apiKeyRules.empty')}
+                </div>
+              )}
 
-                {ruleFields.map((field, index) => {
-                  const action = form.watch(`rules.${index}.action`);
+              {ruleFields.map((field, index) => {
+                const action = form.watch(`rules.${index}.action`);
 
-                  const duration = form.watch(`rules.${index}.disableDurationMinutes`);
-                  const customDuration = !!customDurationModes[field.id] || (duration != null && !PRESET_DISABLE_DURATIONS.includes(duration));
-                  const durationValue = customDuration ? 'custom' : String(duration ?? 30);
+                const duration = form.watch(`rules.${index}.disableDurationMinutes`);
+                const customDuration = !!customDurationModes[field.id] || (duration != null && !PRESET_DISABLE_DURATIONS.includes(duration));
+                const durationValue = customDuration ? 'custom' : String(duration ?? 30);
 
-                  const timezone = form.watch(`rules.${index}.disableUntilTimezone`) || 'UTC';
-                  // A value set through the API may not be in the shortlist; keep it
-                  // selectable so opening the dialog cannot silently rewrite it.
-                  const timezoneChoices = TIMEZONE_OPTIONS.includes(timezone as (typeof TIMEZONE_OPTIONS)[number])
-                    ? [...TIMEZONE_OPTIONS]
-                    : [timezone, ...TIMEZONE_OPTIONS];
+                const timezone = form.watch(`rules.${index}.disableUntilTimezone`) || 'UTC';
+                // A value set through the API may not be in the shortlist; keep it
+                // selectable so opening the dialog cannot silently rewrite it.
+                const timezoneChoices = TIMEZONE_OPTIONS.includes(timezone as (typeof TIMEZONE_OPTIONS)[number])
+                  ? [...TIMEZONE_OPTIONS]
+                  : [timezone, ...TIMEZONE_OPTIONS];
 
-                  const cron = form.watch(`rules.${index}.disableUntilCron`) ?? '';
-                  const customCron =
-                    !!customCronModes[field.id] || (cron !== '' && !CRON_PRESETS.includes(cron as (typeof CRON_PRESETS)[number]));
-                  const cronValue = customCron ? 'custom' : cron;
+                const cron = form.watch(`rules.${index}.disableUntilCron`) ?? '';
+                const customCron =
+                  !!customCronModes[field.id] || (cron !== '' && !CRON_PRESETS.includes(cron as (typeof CRON_PRESETS)[number]));
+                const cronValue = customCron ? 'custom' : cron;
 
-                  return (
-                    <div key={field.id} className='space-y-3 rounded-md border p-4'>
-                      <div className='flex items-center justify-between'>
-                        <Badge variant='outline'>{t('channels.dialogs.apiKeyRules.ruleLabel', { index: index + 1 })}</Badge>
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          size='icon'
-                          aria-label={t('common.buttons.delete')}
-                          onClick={() => {
-                            removeRule(index);
-                            setModeFlag(setCustomDurationModes, field.id, false);
-                            setModeFlag(setCustomCronModes, field.id, false);
-                          }}
-                        >
-                          <IconTrash className='h-4 w-4 text-red-500' />
-                        </Button>
-                      </div>
+                return (
+                  <div key={field.id} className='space-y-3 rounded-md border p-4'>
+                    <div className='flex items-center justify-between'>
+                      <Badge variant='outline'>{t('channels.dialogs.apiKeyRules.ruleLabel', { index: index + 1 })}</Badge>
+                      <Button
+                        type='button'
+                        variant='ghost'
+                        size='icon'
+                        aria-label={t('common.buttons.delete')}
+                        onClick={() => {
+                          removeRule(index);
+                          setModeFlag(setCustomDurationModes, field.id, false);
+                          setModeFlag(setCustomCronModes, field.id, false);
+                        }}
+                      >
+                        <IconTrash className='h-4 w-4 text-red-500' />
+                      </Button>
+                    </div>
 
-                      <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
-                        <FormField
-                          control={form.control}
-                          name={`rules.${index}.statusCodes`}
-                          render={({ field: input }) => (
-                            <FormItem>
-                              <FormLabel>{t('channels.dialogs.apiKeyRules.fields.statusCodes')}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  key={`status-${field.id}`}
-                                  defaultValue={input.value?.join(', ') ?? ''}
-                                  placeholder={t('channels.dialogs.apiKeyRules.fields.statusCodesPlaceholder')}
-                                  onBlur={(event) => {
-                                    const codes = event.target.value
-                                      .split(/[,\s]+/)
-                                      .map((value) => Number.parseInt(value, 10))
-                                      .filter((value) => Number.isInteger(value) && value >= 100 && value <= 599);
-                                    input.onChange(codes);
-                                  }}
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-
-                        <FormField
-                          control={form.control}
-                          name={`rules.${index}.times`}
-                          render={({ field: input }) => (
-                            <FormItem>
-                              <FormLabel>{t('channels.dialogs.apiKeyRules.fields.times')}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  type='number'
-                                  min={1}
-                                  value={input.value ?? ''}
-                                  onChange={(event) => {
-                                    const raw = event.target.value;
-                                    input.onChange(raw === '' ? undefined : Number.parseInt(raw, 10));
-                                  }}
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </div>
-
+                    <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
                       <FormField
                         control={form.control}
-                        name={`rules.${index}.keywordPatterns`}
+                        name={`rules.${index}.statusCodes`}
                         render={({ field: input }) => (
                           <FormItem>
-                            <FormLabel>{t('channels.dialogs.apiKeyRules.fields.keywordPatterns')}</FormLabel>
+                            <FormLabel>{t('channels.dialogs.apiKeyRules.fields.statusCodes')}</FormLabel>
                             <FormControl>
-                              <Textarea
-                                key={`patterns-${field.id}`}
-                                className='min-h-24 font-mono text-sm'
-                                defaultValue={input.value?.join('\n') ?? ''}
-                                placeholder={t('channels.dialogs.apiKeyRules.fields.keywordPatternsPlaceholder')}
-                                onBlur={(event) =>
-                                  input.onChange(
-                                    event.target.value
-                                      .split(/\r?\n/)
-                                      .map((value) => value.trim())
-                                      .filter(Boolean)
-                                  )
-                                }
+                              <Input
+                                key={`status-${field.id}`}
+                                defaultValue={input.value?.join(', ') ?? ''}
+                                placeholder={t('channels.dialogs.apiKeyRules.fields.statusCodesPlaceholder')}
+                                onBlur={(event) => {
+                                  const codes = event.target.value
+                                    .split(/[,\s]+/)
+                                    .map((value) => Number.parseInt(value, 10))
+                                    .filter((value) => Number.isInteger(value) && value >= 100 && value <= 599);
+                                  input.onChange(codes);
+                                }}
                               />
                             </FormControl>
                             <FormMessage />
@@ -316,227 +358,395 @@ export function ChannelsAvailabilityDialog({ open, onOpenChange, currentRow, onC
                         )}
                       />
 
-                      <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
+                      <FormField
+                        control={form.control}
+                        name={`rules.${index}.times`}
+                        render={({ field: input }) => (
+                          <FormItem>
+                            <FormLabel>{t('channels.dialogs.apiKeyRules.fields.times')}</FormLabel>
+                            <FormControl>
+                              <Input
+                                type='number'
+                                min={1}
+                                value={input.value ?? ''}
+                                onChange={(event) => {
+                                  const raw = event.target.value;
+                                  input.onChange(raw === '' ? undefined : Number.parseInt(raw, 10));
+                                }}
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+
+                    <FormField
+                      control={form.control}
+                      name={`rules.${index}.keywordPatterns`}
+                      render={({ field: input }) => (
+                        <FormItem>
+                          <FormLabel>{t('channels.dialogs.apiKeyRules.fields.keywordPatterns')}</FormLabel>
+                          <FormControl>
+                            <Textarea
+                              key={`patterns-${field.id}`}
+                              className='min-h-24 font-mono text-sm'
+                              defaultValue={input.value?.join('\n') ?? ''}
+                              placeholder={t('channels.dialogs.apiKeyRules.fields.keywordPatternsPlaceholder')}
+                              onBlur={(event) =>
+                                input.onChange(
+                                  event.target.value
+                                    .split(/\r?\n/)
+                                    .map((value) => value.trim())
+                                    .filter(Boolean)
+                                )
+                              }
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+
+                    <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
+                      <FormField
+                        control={form.control}
+                        name={`rules.${index}.action`}
+                        render={({ field: input }) => (
+                          <FormItem>
+                            <FormLabel>{t('channels.dialogs.apiKeyRules.fields.action')}</FormLabel>
+                            <Select
+                              value={input.value}
+                              onValueChange={(value) => {
+                                input.onChange(value);
+
+                                if (value === 'temporary_disable') {
+                                  if (!form.getValues(`rules.${index}.disableDurationMinutes`)) {
+                                    form.setValue(`rules.${index}.disableDurationMinutes`, 30);
+                                  }
+                                } else {
+                                  setModeFlag(setCustomDurationModes, field.id, false);
+                                  form.setValue(`rules.${index}.disableDurationMinutes`, null);
+                                }
+
+                                if (value === 'disable_until_cron') {
+                                  if (!form.getValues(`rules.${index}.disableUntilCron`)) {
+                                    form.setValue(`rules.${index}.disableUntilCron`, '0 0 * * *');
+                                  }
+                                  if (!form.getValues(`rules.${index}.disableUntilTimezone`)) {
+                                    form.setValue(`rules.${index}.disableUntilTimezone`, 'UTC');
+                                  }
+                                } else {
+                                  setModeFlag(setCustomCronModes, field.id, false);
+                                  form.setValue(`rules.${index}.disableUntilCron`, null);
+                                  form.setValue(`rules.${index}.disableUntilTimezone`, null);
+                                }
+                              }}
+                            >
+                              <FormControl>
+                                <SelectTrigger>
+                                  <SelectValue />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value='temporary_disable'>
+                                  {t('channels.dialogs.apiKeyRules.actions.temporaryDisable')}
+                                </SelectItem>
+                                <SelectItem value='disable_until_cron'>
+                                  {t('channels.dialogs.apiKeyRules.actions.disableUntilCron')}
+                                </SelectItem>
+                                <SelectItem value='permanent_disable'>
+                                  {t('channels.dialogs.apiKeyRules.actions.permanentDisable')}
+                                </SelectItem>
+                                <SelectItem value='permanent_disable_delete'>
+                                  {t('channels.dialogs.apiKeyRules.actions.permanentDelete')}
+                                </SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </FormItem>
+                        )}
+                      />
+
+                      {action === 'temporary_disable' && (
                         <FormField
                           control={form.control}
-                          name={`rules.${index}.action`}
+                          name={`rules.${index}.disableDurationMinutes`}
                           render={({ field: input }) => (
                             <FormItem>
-                              <FormLabel>{t('channels.dialogs.apiKeyRules.fields.action')}</FormLabel>
-                              <Select
-                                value={input.value}
-                                onValueChange={(value) => {
-                                  input.onChange(value);
-
-                                  if (value === 'temporary_disable') {
-                                    if (!form.getValues(`rules.${index}.disableDurationMinutes`)) {
-                                      form.setValue(`rules.${index}.disableDurationMinutes`, 30);
+                              <FormLabel>{t('channels.dialogs.apiKeyRules.fields.disableDuration')}</FormLabel>
+                              <div className='flex gap-2'>
+                                <Select
+                                  value={durationValue}
+                                  onValueChange={(value) => {
+                                    if (value === 'custom') {
+                                      setModeFlag(setCustomDurationModes, field.id, true);
+                                      if (!input.value) input.onChange(30);
+                                    } else {
+                                      setModeFlag(setCustomDurationModes, field.id, false);
+                                      input.onChange(Number.parseInt(value, 10));
                                     }
-                                  } else {
-                                    setModeFlag(setCustomDurationModes, field.id, false);
-                                    form.setValue(`rules.${index}.disableDurationMinutes`, null);
-                                  }
-
-                                  if (value === 'disable_until_cron') {
-                                    if (!form.getValues(`rules.${index}.disableUntilCron`)) {
-                                      form.setValue(`rules.${index}.disableUntilCron`, '0 0 * * *');
-                                    }
-                                    if (!form.getValues(`rules.${index}.disableUntilTimezone`)) {
-                                      form.setValue(`rules.${index}.disableUntilTimezone`, 'UTC');
-                                    }
-                                  } else {
-                                    setModeFlag(setCustomCronModes, field.id, false);
-                                    form.setValue(`rules.${index}.disableUntilCron`, null);
-                                    form.setValue(`rules.${index}.disableUntilTimezone`, null);
-                                  }
-                                }}
-                              >
-                                <FormControl>
-                                  <SelectTrigger>
+                                  }}
+                                >
+                                  <SelectTrigger className={customDuration ? 'w-1/2' : undefined}>
                                     <SelectValue />
                                   </SelectTrigger>
-                                </FormControl>
-                                <SelectContent>
-                                  <SelectItem value='temporary_disable'>
-                                    {t('channels.dialogs.apiKeyRules.actions.temporaryDisable')}
-                                  </SelectItem>
-                                  <SelectItem value='disable_until_cron'>
-                                    {t('channels.dialogs.apiKeyRules.actions.disableUntilCron')}
-                                  </SelectItem>
-                                  <SelectItem value='permanent_disable'>
-                                    {t('channels.dialogs.apiKeyRules.actions.permanentDisable')}
-                                  </SelectItem>
-                                  <SelectItem value='permanent_disable_delete'>
-                                    {t('channels.dialogs.apiKeyRules.actions.permanentDelete')}
-                                  </SelectItem>
-                                </SelectContent>
-                              </Select>
+                                  <SelectContent>
+                                    {PRESET_DISABLE_DURATIONS.map((minutes) => (
+                                      <SelectItem key={minutes} value={String(minutes)}>
+                                        {t(`channels.dialogs.apiKeyRules.durations.${minutes}`)}
+                                      </SelectItem>
+                                    ))}
+                                    <SelectItem value='custom'>
+                                      {t('channels.dialogs.apiKeyRules.fields.disableDurationCustom')}
+                                    </SelectItem>
+                                  </SelectContent>
+                                </Select>
+                                {customDuration && (
+                                  <Input
+                                    type='number'
+                                    min={1}
+                                    className='w-1/2'
+                                    value={input.value ?? ''}
+                                    placeholder={t('channels.dialogs.apiKeyRules.fields.disableDurationCustomPlaceholder')}
+                                    onChange={(event) => {
+                                      const value = Number.parseInt(event.target.value, 10);
+                                      input.onChange(Number.isInteger(value) && value > 0 ? value : null);
+                                    }}
+                                  />
+                                )}
+                              </div>
+                              <FormMessage />
                             </FormItem>
                           )}
                         />
-
-                        {action === 'temporary_disable' && (
-                          <FormField
-                            control={form.control}
-                            name={`rules.${index}.disableDurationMinutes`}
-                            render={({ field: input }) => (
-                              <FormItem>
-                                <FormLabel>{t('channels.dialogs.apiKeyRules.fields.disableDuration')}</FormLabel>
-                                <div className='flex gap-2'>
-                                  <Select
-                                    value={durationValue}
-                                    onValueChange={(value) => {
-                                      if (value === 'custom') {
-                                        setModeFlag(setCustomDurationModes, field.id, true);
-                                        if (!input.value) input.onChange(30);
-                                      } else {
-                                        setModeFlag(setCustomDurationModes, field.id, false);
-                                        input.onChange(Number.parseInt(value, 10));
-                                      }
-                                    }}
-                                  >
-                                    <SelectTrigger className={customDuration ? 'w-1/2' : undefined}>
-                                      <SelectValue />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      {PRESET_DISABLE_DURATIONS.map((minutes) => (
-                                        <SelectItem key={minutes} value={String(minutes)}>
-                                          {t(`channels.dialogs.apiKeyRules.durations.${minutes}`)}
-                                        </SelectItem>
-                                      ))}
-                                      <SelectItem value='custom'>
-                                        {t('channels.dialogs.apiKeyRules.fields.disableDurationCustom')}
-                                      </SelectItem>
-                                    </SelectContent>
-                                  </Select>
-                                  {customDuration && (
-                                    <Input
-                                      type='number'
-                                      min={1}
-                                      className='w-1/2'
-                                      value={input.value ?? ''}
-                                      placeholder={t('channels.dialogs.apiKeyRules.fields.disableDurationCustomPlaceholder')}
-                                      onChange={(event) => {
-                                        const value = Number.parseInt(event.target.value, 10);
-                                        input.onChange(Number.isInteger(value) && value > 0 ? value : null);
-                                      }}
-                                    />
-                                  )}
-                                </div>
-                                <FormMessage />
-                              </FormItem>
-                            )}
-                          />
-                        )}
-
-                        {action === 'disable_until_cron' && (
-                          <FormField
-                            control={form.control}
-                            name={`rules.${index}.disableUntilCron`}
-                            render={({ field: input }) => (
-                              <FormItem>
-                                <FormLabel className='flex items-center gap-2'>
-                                  {t('channels.dialogs.apiKeyRules.fields.disableUntilCron')}
-                                  <HelpTooltip>
-                                    <div className='space-y-1 text-xs'>
-                                      <p>{t('channels.dialogs.apiKeyRules.fields.disableUntilCronHelp')}</p>
-                                      <p className='font-mono'>{t('channels.dialogs.apiKeyRules.fields.cronFormat')}</p>
-                                    </div>
-                                  </HelpTooltip>
-                                </FormLabel>
-                                <div className='flex gap-2'>
-                                  <Select
-                                    value={cronValue}
-                                    onValueChange={(value) => {
-                                      if (value === 'custom') {
-                                        setModeFlag(setCustomCronModes, field.id, true);
-                                      } else {
-                                        setModeFlag(setCustomCronModes, field.id, false);
-                                        input.onChange(value);
-                                      }
-                                    }}
-                                  >
-                                    <SelectTrigger className={customCron ? 'w-1/2' : undefined}>
-                                      <SelectValue placeholder={t('channels.dialogs.apiKeyRules.fields.disableUntilCronPlaceholder')} />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      {CRON_PRESETS.map((expr) => (
-                                        <SelectItem key={expr} value={expr}>
-                                          {t(CRON_PRESET_LABEL_KEYS[expr])}
-                                        </SelectItem>
-                                      ))}
-                                      <SelectItem value='custom'>{t('channels.dialogs.apiKeyRules.fields.cronCustom')}</SelectItem>
-                                    </SelectContent>
-                                  </Select>
-                                  {customCron && (
-                                    <Input
-                                      className='w-1/2 font-mono'
-                                      value={input.value ?? ''}
-                                      placeholder='0 0 * * *'
-                                      onChange={(event) => input.onChange(event.target.value)}
-                                    />
-                                  )}
-                                </div>
-                                <FormMessage />
-                              </FormItem>
-                            )}
-                          />
-                        )}
-                      </div>
+                      )}
 
                       {action === 'disable_until_cron' && (
                         <FormField
                           control={form.control}
-                          name={`rules.${index}.disableUntilTimezone`}
+                          name={`rules.${index}.disableUntilCron`}
                           render={({ field: input }) => (
                             <FormItem>
-                              <FormLabel>{t('channels.dialogs.apiKeyRules.fields.timezone')}</FormLabel>
-                              <Select value={input.value || 'UTC'} onValueChange={input.onChange}>
-                                <FormControl>
-                                  <SelectTrigger>
-                                    <SelectValue />
+                              <FormLabel className='flex items-center gap-2'>
+                                {t('channels.dialogs.apiKeyRules.fields.disableUntilCron')}
+                                <HelpTooltip>
+                                  <div className='space-y-1 text-xs'>
+                                    <p>{t('channels.dialogs.apiKeyRules.fields.disableUntilCronHelp')}</p>
+                                    <p className='font-mono'>{t('channels.dialogs.apiKeyRules.fields.cronFormat')}</p>
+                                  </div>
+                                </HelpTooltip>
+                              </FormLabel>
+                              <div className='flex gap-2'>
+                                <Select
+                                  value={cronValue}
+                                  onValueChange={(value) => {
+                                    if (value === 'custom') {
+                                      setModeFlag(setCustomCronModes, field.id, true);
+                                    } else {
+                                      setModeFlag(setCustomCronModes, field.id, false);
+                                      input.onChange(value);
+                                    }
+                                  }}
+                                >
+                                  <SelectTrigger className={customCron ? 'w-1/2' : undefined}>
+                                    <SelectValue placeholder={t('channels.dialogs.apiKeyRules.fields.disableUntilCronPlaceholder')} />
                                   </SelectTrigger>
-                                </FormControl>
-                                <SelectContent>
-                                  {timezoneChoices.map((zone) => {
-                                    const offset = zoneOffsetLabel(zone);
-                                    return (
-                                      <SelectItem key={zone} value={zone}>
-                                        {offset ? `${zone} (${offset})` : zone}
+                                  <SelectContent>
+                                    {CRON_PRESETS.map((expr) => (
+                                      <SelectItem key={expr} value={expr}>
+                                        {t(CRON_PRESET_LABEL_KEYS[expr])}
                                       </SelectItem>
-                                    );
-                                  })}
-                                </SelectContent>
-                              </Select>
-                              <FormDescription>{t('channels.dialogs.apiKeyRules.fields.timezoneHint')}</FormDescription>
+                                    ))}
+                                    <SelectItem value='custom'>{t('channels.dialogs.apiKeyRules.fields.cronCustom')}</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                                {customCron && (
+                                  <Input
+                                    className='w-1/2 font-mono'
+                                    value={input.value ?? ''}
+                                    placeholder='0 0 * * *'
+                                    onChange={(event) => input.onChange(event.target.value)}
+                                  />
+                                )}
+                              </div>
                               <FormMessage />
                             </FormItem>
                           )}
                         />
                       )}
                     </div>
-                  );
-                })}
 
-                <Button
-                  type='button'
-                  variant='outline'
-                  className='w-full'
-                  onClick={() =>
-                    appendRule({
-                      statusCodes: [],
-                      keywordPatterns: [],
-                      times: 3,
-                      action: 'temporary_disable',
-                      disableDurationMinutes: 30,
-                      disableUntilCron: null,
-                      disableUntilTimezone: null,
-                    })
+                    {action === 'disable_until_cron' && (
+                      <FormField
+                        control={form.control}
+                        name={`rules.${index}.disableUntilTimezone`}
+                        render={({ field: input }) => (
+                          <FormItem>
+                            <FormLabel>{t('channels.dialogs.apiKeyRules.fields.timezone')}</FormLabel>
+                            <Select value={input.value || 'UTC'} onValueChange={input.onChange}>
+                              <FormControl>
+                                <SelectTrigger>
+                                  <SelectValue />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                {timezoneChoices.map((zone) => {
+                                  const offset = zoneOffsetLabel(zone);
+                                  return (
+                                    <SelectItem key={zone} value={zone}>
+                                      {offset ? `${zone} (${offset})` : zone}
+                                    </SelectItem>
+                                  );
+                                })}
+                              </SelectContent>
+                            </Select>
+                            <FormDescription>{t('channels.dialogs.apiKeyRules.fields.timezoneHint')}</FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+
+              <Button
+                type='button'
+                variant='outline'
+                className='w-full'
+                onClick={() =>
+                  appendRule({
+                    statusCodes: [],
+                    keywordPatterns: [],
+                    times: 3,
+                    action: 'temporary_disable',
+                    disableDurationMinutes: 30,
+                    disableUntilCron: null,
+                    disableUntilTimezone: null,
+                  })
+                }
+              >
+                <IconPlus className='mr-2 h-4 w-4' />
+                {t('channels.dialogs.apiKeyRules.addRule')}
+              </Button>
+            </div>
+
+            <div className='space-y-4 rounded-md border p-4'>
+              <Label className='text-sm font-medium'>{t('channels.dialogs.availability.scheduled.title')}</Label>
+
+              <div className='space-y-2'>
+                <Label className='text-sm font-normal'>{t('channels.dialogs.availability.scheduled.disableCron.label')}</Label>
+                <CronPicker
+                  selection={
+                    customDisableCron
+                      ? 'custom'
+                      : CRON_PRESETS.includes(schedule.disableCron as (typeof CRON_PRESETS)[number])
+                        ? (schedule.disableCron as CronPickerValue)
+                        : ''
                   }
+                  customValue={schedule.disableCron}
+                  onSelectionChange={(value) => {
+                    if (value === 'custom') {
+                      setCustomDisableCron(true);
+                    } else if (value === '') {
+                      setCustomDisableCron(false);
+                      setSchedule((prev) => ({ ...prev, disableCron: '' }));
+                    } else {
+                      setCustomDisableCron(false);
+                      setSchedule((prev) => ({ ...prev, disableCron: value }));
+                    }
+                  }}
+                  onCustomValueChange={(value) => setSchedule((prev) => ({ ...prev, disableCron: value }))}
+                  placeholder={t('channels.dialogs.availability.scheduled.disableCron.placeholder')}
+                  ariaLabel={t('channels.dialogs.availability.scheduled.disableCron.label')}
+                  testId='availability-scheduled-disable-cron'
+                />
+                <Select
+                  value={schedule.disableTimezone || 'UTC'}
+                  onValueChange={(value) => setSchedule((prev) => ({ ...prev, disableTimezone: value }))}
                 >
-                  <IconPlus className='mr-2 h-4 w-4' />
-                  {t('channels.dialogs.apiKeyRules.addRule')}
-                </Button>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {TIMEZONE_OPTIONS.map((zone) => {
+                      const offset = zoneOffsetLabel(zone);
+                      return (
+                        <SelectItem key={zone} value={zone}>
+                          {offset ? `${zone} (${offset})` : zone}
+                        </SelectItem>
+                      );
+                    })}
+                  </SelectContent>
+                </Select>
+                <p className='text-muted-foreground text-xs'>{t('channels.dialogs.availability.scheduled.disableCron.hint')}</p>
+              </div>
+
+              <div className='space-y-2'>
+                <Label className='text-sm font-normal'>{t('channels.dialogs.availability.scheduled.reenable.label')}</Label>
+                <CronPicker
+                  selection={
+                    schedule.reenableMode === 'opposite'
+                      ? 'opposite'
+                      : schedule.reenableMode === 'cron' && customReenableCron
+                        ? 'custom'
+                        : schedule.reenableMode === 'cron' && CRON_PRESETS.includes(schedule.reenableCron as (typeof CRON_PRESETS)[number])
+                          ? (schedule.reenableCron as CronPickerValue)
+                          : 'none'
+                  }
+                  customValue={schedule.reenableCron}
+                  onSelectionChange={(value) => {
+                    if (value === 'opposite') {
+                      setCustomReenableCron(false);
+                      setSchedule((prev) => ({ ...prev, reenableMode: 'opposite', reenableCron: '', reenableTimezone: 'UTC' }));
+                    } else if (value === 'custom') {
+                      setCustomReenableCron(true);
+                      setSchedule((prev) => ({ ...prev, reenableMode: 'cron' }));
+                    } else if (value === 'none') {
+                      setCustomReenableCron(false);
+                      setSchedule((prev) => ({ ...prev, reenableMode: 'none', reenableCron: '', reenableTimezone: 'UTC' }));
+                    } else {
+                      setCustomReenableCron(false);
+                      setSchedule((prev) => ({ ...prev, reenableMode: 'cron', reenableCron: value }));
+                    }
+                  }}
+                  onCustomValueChange={(value) => setSchedule((prev) => ({ ...prev, reenableMode: 'cron', reenableCron: value }))}
+                  placeholder={t('channels.dialogs.availability.scheduled.reenable.placeholder')}
+                  ariaLabel={t('channels.dialogs.availability.scheduled.reenable.label')}
+                  testId='availability-scheduled-reenable-cron'
+                  extraOptions={[
+                    { value: 'none', label: t('channels.dialogs.availability.scheduled.reenableNone') },
+                    { value: 'opposite', label: t('channels.dialogs.availability.scheduled.reenableOpposite') },
+                  ]}
+                />
+                {schedule.reenableMode === 'cron' && (
+                  <Select
+                    value={schedule.reenableTimezone || 'UTC'}
+                    onValueChange={(value) => setSchedule((prev) => ({ ...prev, reenableTimezone: value }))}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {TIMEZONE_OPTIONS.map((zone) => {
+                        const offset = zoneOffsetLabel(zone);
+                        return (
+                          <SelectItem key={zone} value={zone}>
+                            {offset ? `${zone} (${offset})` : zone}
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectContent>
+                  </Select>
+                )}
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    schedule.reenableMode === 'opposite'
+                      ? 'channels.dialogs.availability.scheduled.reenableOppositeHint'
+                      : 'channels.dialogs.availability.scheduled.reenable.hint'
+                  )}
+                </p>
+              </div>
             </div>
 
             <DialogFooter>
