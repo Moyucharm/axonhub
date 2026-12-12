@@ -8,20 +8,20 @@
 
 | 项目 | 值 |
 |---|---|
-| 本分支 | `自用`（基于 `253794a3` 未提交整合 rc.5 正式 tag：保留 `441acd63` Key Pool 重试排除修复，完成 `bfa1476f` 回退） |
+| 本分支 | `自用`（`e423cdc9` 整合 rc.5 正式 tag：保留 `441acd63` Key Pool 重试排除修复，完成 `bfa1476f` 回退） |
 | 官方仓库 | `https://github.com/looplj/axonhub.git` |
 | 对比基准 | 官方发行 tag `v1.0.0-rc.5`（`32e476e1`，2026-11-24） |
 | 当前整合基线提交 | `32e476e1` fix: improve security and compatibility |
 | 上次 unstable 例外 | `upstream-tmp/unstable`（`a037c0bf`，2026-08-27；其后 62 个提交现已由 beta8～beta10 正式发行覆盖） |
-| 工作树版本号 | `v1.0.0-rc.5+azusa.v0.6.13`（当前为未提交工作树整合；尚未提交、打 tag、推送或构建镜像） |
+| 自用版本号 | `v1.0.0-rc.5+azusa.v0.6.14`（整合版本 `0.6.13` 未单独发版） |
 | 上次已发布版本 | `v1.0.0-rc.4+azusa.v0.6.12`（`9dec3c6b`，合并提交 `35245033`；原 tag 保持不变） |
 
-### 当前整合 `v1.0.0-rc.5+azusa.v0.6.13`：跟进 rc.5 正式发行
+### 当前发版 `v1.0.0-rc.5+azusa.v0.6.14`：rc.5、非流式渠道适配与 Gemini 地址修复
 
 - 只合并 `v1.0.0-rc.5@32e476e1`，覆盖 rc.4 之后的 71 个正式发行提交；不跟进之后的 unstable。合并前保留 `441acd63`（Key Pool 多策略重试排除修复，见 §3.26），并以 `253794a3` 完成挂起的 `bfa1476f` 回退。
 - 按确认吸收单 Key 额度展示与耗尽自动禁用（`#2995`）、渠道 Cron 定时禁用与恢复（`#3050`）、请求体分块去重（`#2999`）、渠道端点价格同步与默认汇率（`#3038`/`#3060`）、全局模型批量导入（`#3067`）、插件定时任务/托管表（`#3080`/`#3086`）及 URL 前缀服务（`#3058`）；继续排除 `#2453` 与广告渠道，保留 CPA、Key Pool CAS、渠道冷却、Codex 模拟和价格分级匹配，详见 §2.11。
 - 根模块、llm 与桌面模块 `go test ./...` 全部通过；社区插件测试 75 通过；前端单测 563 通过、1 跳过、0 失败；`tsc`（忽略 TS 6 `baseUrl` 弃用提示）在改动文件上零新增错误。
-- 当前处于 `--no-commit` 工作树待检阅状态；尚未授权 `git commit`、同名 tag、推送、镜像构建或部署。生产升级前须备份数据库（含 `rc.5` 新增 6 张表、`channels.auto_disable_expires_at` 及 `#2999` 请求体分块去重）。
+- `a28265f4`：没有原生流式候选渠道时，支持向 Forbid 渠道发起非流式请求并合成 SSE；`2c8ccc89`：修复 Gemini 地址规范化与提示。生产升级前须备份数据库（含 `rc.5` 新增 6 张表、`channels.auto_disable_expires_at` 及 `#2999` 请求体分块去重）。
 
 ### 上次发版 `v1.0.0-rc.4+azusa.v0.6.12`：跟进 rc.4 正式发行
 
@@ -221,7 +221,7 @@ git diff upstream/v1.0.0-rc.5 自用 --stat
 
 ### 2.11 2026-12-04 对齐官方 v1.0.0-rc.5
 
-**来源**：正式发行 tag `v1.0.0-rc.5@32e476e1c79a548997d7501976c162e94a81afc3`（相对 `v1.0.0-rc.4` 共 **71 个提交**，639 个上游变更文件）。合并前保留本地 `441acd63`（Key Pool 多策略重试排除修复，见 §3.26），并以 `253794a3` 完成挂起的 `bfa1476f` 回退；在干净的 `自用@253794a3` 上使用 `git merge --no-commit --no-ff upstream/v1.0.0-rc.5` 整合，39 个初始冲突文件已全部解决，不跟进 `rc.5..unstable`。工作树版本设为 `v1.0.0-rc.5+azusa.v0.6.13`（当前未提交）。
+**来源**：正式发行 tag `v1.0.0-rc.5@32e476e1c79a548997d7501976c162e94a81afc3`（相对 `v1.0.0-rc.4` 共 **71 个提交**，639 个上游变更文件）。合并前保留本地 `441acd63`（Key Pool 多策略重试排除修复，见 §3.26），并以 `253794a3` 完成挂起的 `bfa1476f` 回退；在干净的 `自用@253794a3` 上使用 `git merge --no-commit --no-ff upstream/v1.0.0-rc.5` 整合，39 个初始冲突文件已全部解决，不跟进 `rc.5..unstable`。工作树版本设为 `v1.0.0-rc.5+azusa.v0.6.13`（整合提交 `e423cdc9`）。
 
 - **单 Key 额度自动禁用（`#2995`）与定时启停（`#3050`）融合**：按确认同时吸收两项能力并继续排除 `#2453`（`apiKeyAutoDisableMode`、批量规则 mutation 与旧弹窗）。`internal/ent/schema/channel.go` 补齐 `auto_disable_expires_at`（可空时间列）；`DisabledAPIKey` 并存自用 `FailureCount`/`LastFailedAt` 与 `QuotaDisabled`；`channel_apikey_quota.go` 改走渠道分片锁 `svc.channelAPIKeyOpsLock(snapshot.ID)`。
 - **状态归属与人工禁用保护**：手动禁用或命中 Key Pool 失败规则接管 `QuotaDisabled` 密钥时清理 `QuotaDisabled` 并移交所有权，`publishAPIKeyStateChanges` 在同时间戳 `QuotaDisabled` 状态翻转时仍派发 `credential.disabled`。全密钥不可用自动禁用与密钥恢复均避开人工已禁用渠道（`Status == disabled && AutoDisabledAt == nil`）及定时自动禁用窗口（`isScheduledAutoDisabled`），并在状态转移时互清残留的 `AutoDisableExpiresAt` 与 `CooldownUntil`。`ChannelService.RegisterScheduledTasks` 注册全部 4 个定时任务；`webhook_notifier.go` 透传动态 `TriggerType` 并保留 `Trigger.Action`。
@@ -447,7 +447,7 @@ git diff upstream/v1.0.0-rc.5 自用 --stat
 
 ## 4. 官方差异 — 相对官方发行 tag v1.0.0-rc.5
 
-本次从 `自用@253794a3`（保留 `441acd63`，回退 `bfa1476f`）整合官方 `v1.0.0-rc.5@32e476e1`，取舍见 §2.11，71 个正式发行提交见附录 F。当前工作树版本为 `v1.0.0-rc.5+azusa.v0.6.13`，处于未提交合并（`MERGE_HEAD`）状态；尚未提交、打 tag、推送或构建镜像。版本与自用能力保护以本节和 §2.11 为准。
+本次从 `自用@253794a3`（保留 `441acd63`，回退 `bfa1476f`）整合官方 `v1.0.0-rc.5@32e476e1`，取舍见 §2.11，71 个正式发行提交见附录 F。整合提交 `e423cdc9`，后续自用版本为 `v1.0.0-rc.5+azusa.v0.6.14`。
 
 以下 rc.4/beta12/beta11/beta10 为历史记录，不代表当前整合目标。
 
@@ -496,7 +496,7 @@ beta10 记录：本次合并前 `自用` HEAD 为 `14f27870`。官方 `v1.0.0-be
 - **增强部分**：`azusa.v0.x` 为 build metadata（SemVer 规范中不参与版本比较），保证官方发布新版本时更新检查始终正确。
 - **递增规则**：自用功能/修复发版的增强号及幅度由用户决定，没有固定步长；纯跟进官方发行且没有新增自用功能时，可以保留增强号（2026-11-15 本次方案）。正式发布时 VERSION 与完整同名 git tag 对齐；未提交整合可先更新 VERSION，不据此自动创建 tag。
 - **跨官方版本（2026-10-09 定，2026-11-15 补充）**：增强号**不归零**；可按用户批准保留或继续递增。完整版本已因官方部分改变，Docker 新版本标签不冲突，SemVer 忽略 `+azusa` 元数据。
-- **当前整合目标**：`v1.0.0-rc.5+azusa.v0.6.13`（基于 `自用@253794a3` 未提交整合官方 `v1.0.0-rc.5@32e476e1`，保留 `441acd63` Key Pool 重试排除修复，完成 `bfa1476f` 回退）。当前仅更新工作树 `internal/build/VERSION` 与文档；合并提交、同名 git tag、推送与 `docker-selfhosted.yml` 镜像构建待用户后续确认，不部署、不操作生产数据库。升级生产环境前须先完整备份数据库。
+- **当前发布目标**：`v1.0.0-rc.5+azusa.v0.6.14`，同名 Git 标签，使用 `docker-selfhosted.yml` 发布 `ghcr.io/moyucharm/axonhub:v1.0.0-rc.5_azusa.v0.6.14` 和 `latest`。不部署、不操作生产数据库。
 - **上次发布状态**：`2026-11-15` 发布版本 `v1.0.0-rc.4+azusa.v0.6.12`（`9dec3c6b`，整合提交 `35245033`，基线 `v1.0.0-rc.4@82442778`），创建同名 tag、普通推送并触发 `docker-selfhosted.yml` 发布 `ghcr.io/moyucharm/axonhub:v1.0.0-rc.4_azusa.v0.6.12` 和 `latest`；更早一轮为 `2026-11-09` 发布的 `v1.0.0-beta12+azusa.v0.6.12`（含 CPA Antigravity 独立额度组修复 `1b24212a` 与自动操作解耦 `2ed1abe8`）。
 
 ### 官方新发行版发布时的升级流程
@@ -946,7 +946,7 @@ e3a2b844 docs: add Infistar sponsor to multilingual READMEs
 
 ## 附录 F：rc.5 正式发行对齐提交（`v1.0.0-rc.4..v1.0.0-rc.5`，71 个）
 
-> 仅包含固定正式 tag 的范围，不包含后续 unstable。当前为未提交合并，决策见 §2.11。
+> 仅包含固定正式 tag 的范围，不包含后续 unstable。合并提交 `e423cdc9`，决策见 §2.11。
 
 ```
 fba2d648 fix(codex): normalize standalone bootstrap outputs for HTTP gateways (#2998)
