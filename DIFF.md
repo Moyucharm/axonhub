@@ -497,7 +497,7 @@ beta10 记录：本次合并前 `自用` HEAD 为 `14f27870`。官方 `v1.0.0-be
 - **递增规则**：自用功能/修复发版的增强号及幅度由用户决定，没有固定步长；纯跟进官方发行且没有新增自用功能时，可以保留增强号（2026-11-15 本次方案）。正式发布时 VERSION 与完整同名 git tag 对齐；未提交整合可先更新 VERSION，不据此自动创建 tag。
 - **跨官方版本（2026-10-09 定，2026-11-15 补充）**：增强号**不归零**；可按用户批准保留或继续递增。完整版本已因官方部分改变，Docker 新版本标签不冲突，SemVer 忽略 `+azusa` 元数据。
 - **当前发布目标**：`v1.0.0-rc.5+azusa.v0.6.14`，同名 Git 标签，使用 `docker-selfhosted.yml` 发布 `ghcr.io/moyucharm/axonhub:v1.0.0-rc.5_azusa.v0.6.14` 和 `latest`。不部署、不操作生产数据库。
-- **上次发布状态**：`2026-11-15` 发布版本 `v1.0.0-rc.4+azusa.v0.6.12`（`9dec3c6b`，整合提交 `35245033`，基线 `v1.0.0-rc.4@82442778`），创建同名 tag、普通推送并触发 `docker-selfhosted.yml` 发布 `ghcr.io/moyucharm/axonhub:v1.0.0-rc.4_azusa.v0.6.12` 和 `latest`；更早一轮为 `2026-11-09` 发布的 `v1.0.0-beta12+azusa.v0.6.12`（含 CPA Antigravity 独立额度组修复 `1b24212a` 与自动操作解耦 `2ed1abe8`）。
+- **上次发布状态**：`2026-12-12` 发布 `v1.0.0-rc.5+azusa.v0.6.14`（`91c633d3`，整合提交 `e423cdc9`，基线 `v1.0.0-rc.5@32e476e1`），同名 tag 已推送，`docker-selfhosted.yml` 构建成功并发布 `ghcr.io/moyucharm/axonhub:v1.0.0-rc.5_azusa.v0.6.14` 和 `latest`（同一 digest）；未部署、未操作生产数据库。此前一轮为 `2026-11-15` 的 `v1.0.0-rc.4+azusa.v0.6.12`（`9dec3c6b`）。
 
 ### 官方新发行版发布时的升级流程
 
