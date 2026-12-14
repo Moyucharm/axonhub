@@ -95,6 +95,9 @@ func NewEntClient(cfg Config) *ent.Client {
 		if err := migrator.Run(migrationCtx); err != nil {
 			panic(err)
 		}
+		if err := normalizeSQLiteUpdatedAt(migrationCtx, dbDialect, masterDB); err != nil {
+			panic(err)
+		}
 	}
 
 	return client
