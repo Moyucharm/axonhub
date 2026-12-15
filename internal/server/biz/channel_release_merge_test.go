@@ -7,6 +7,7 @@ import (
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 
+	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/channel"
 	"github.com/looplj/axonhub/internal/objects"
@@ -205,4 +206,53 @@ func TestRC5ScheduledDisableClearsSelfHostedCooldownAndResistsAllKeysTakeover(t 
 	require.Nil(t, recovered.AutoDisabledAt)
 	require.Nil(t, recovered.AutoDisableExpiresAt)
 	require.Nil(t, recovered.CooldownUntil)
+}
+
+func TestRC6RealtimeAndPoolSettingsRoundTrip(t *testing.T) {
+	base := &objects.ChannelSettings{
+		APIKeyPool:              &objects.APIKeyPoolSettings{RetryCount: lo.ToPtr(4)},
+		CodexSimulation:         &objects.CodexSimulationSettings{Enabled: true},
+		MaxSingleChannelRetries: lo.ToPtr(2),
+		ResponseTimeout:         &objects.ChannelResponseTimeoutSettings{Mode: objects.ChannelResponseTimeoutModeCustom, StreamFirstEventTimeoutSeconds: lo.ToPtr(15)},
+	}
+	realtime := &objects.ChannelRealtimeConfig{Enabled: true, Protocol: "openai/realtime-ws", BaseURL: "wss://example.invalid", Path: "/v1/realtime"}
+	added := (&UpdateChannelSettingsInput{Realtime: realtime, PreferResponsesWebSocket: lo.ToPtr(true)}).Apply(base)
+	require.Equal(t, base.APIKeyPool, added.APIKeyPool)
+	require.Equal(t, base.CodexSimulation, added.CodexSimulation)
+	require.Equal(t, base.MaxSingleChannelRetries, added.MaxSingleChannelRetries)
+	require.Equal(t, base.ResponseTimeout, added.ResponseTimeout)
+	require.Nil(t, base.Realtime)
+	patched := (&UpdateChannelSettingsInput{APIKeyPool: &objects.APIKeyPoolSettings{RetryCount: lo.ToPtr(3)}}).Apply(&added)
+	require.Equal(t, realtime, patched.Realtime)
+	require.True(t, patched.PreferResponsesWebSocket)
+	require.Equal(t, 3, *patched.APIKeyPool.RetryCount)
+}
+
+func TestRC6MixedVertexPoolPreservesRefsAndExcludesFailedCredentials(t *testing.T) {
+	account := syntheticVertexAccount(t, "mixed-pool")
+	ref := account.CredentialRef()
+	require.NotEmpty(t, ref)
+	creds := objects.ChannelCredentials{
+		VertexAPIKeys:         []objects.VertexAPIKey{{APIKey: "key-1", ProjectID: "mock-project", Region: "global"}},
+		VertexServiceAccounts: []objects.GCPCredential{account},
+		APIKeyStates:          []objects.ChannelAPIKeyState{{Key: ref, FailureCount: 2}},
+	}
+	require.NoError(t, NormalizeChannelCredentials(&creds))
+	require.True(t, creds.IsAPIKeyPool())
+	require.Equal(t, []string{"key-1"}, creds.GetAllAPIKeys())
+	require.Empty(t, creds.APIKeys)
+	require.Len(t, creds.APIKeyStates, 2)
+	require.Equal(t, ref, creds.APIKeyStates[1].Key)
+	require.Equal(t, 2, creds.APIKeyStates[1].FailureCount)
+	ch := withStrategy(buildChannel(&ent.Channel{ID: 1, Type: channel.TypeGeminiVertex, Credentials: creds}, nil), objects.APIKeyStrategyPriority)
+	provider, err := getAPIKeyProvider(ch)
+	require.NoError(t, err)
+	ctx := contexts.EnsureContainer(t.Context())
+	require.Equal(t, "key-1", provider.Get(ctx))
+	contexts.ExcludeChannelAPIKey(ctx, "key-1")
+	require.True(t, ch.HasUntriedAPIKey(ctx))
+	require.Equal(t, ref, provider.Get(ctx))
+	contexts.ExcludeChannelAPIKey(ctx, ref)
+	require.False(t, ch.HasUntriedAPIKey(ctx))
+	require.Empty(t, provider.Get(ctx))
 }

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
+import { loadChannelSchema } from './load-channel-schema.mjs';
 
 const dataDir = import.meta.dirname;
 const srcRoot = join(dataDir, '..', '..', '..');
@@ -11,8 +12,7 @@ function read(relativePath) {
   return readFileSync(join(srcRoot, relativePath), 'utf8');
 }
 
-// Load the real parser and channel schema through TypeScript transpilation so
-// the tests exercise the exact contract the channel table consumes. Bare
+// Load the quota parser through TypeScript transpilation. Bare
 // imports are resolved by stubbing the imported bindings on globalThis before
 // evaluation via an injected prelude.
 function loadModule(relativePath, transform = (s) => s) {
@@ -40,7 +40,7 @@ const { parseAPIKeyQuotas, parseQuotaBalances, parseQuotaLimits, applyDisabledKe
   (s) => s.replace(/export function useProviderQuotaStatuses[\s\S]*$/m, '')
 );
 
-const { channelSchema } = await loadModule('features/channels/data/schema.ts', (s) => s.replace(/z\.url\(/g, 'z.string().url('));
+const { channelSchema } = await loadChannelSchema();
 
 const channelQuerySource = read('features/channels/data/channels.ts').replace(/^import(?:.|\n)*?;\n/gm, '');
 const channelQueryTranspiled = ts.transpileModule(channelQuerySource, {
@@ -601,4 +601,13 @@ test('preserves the self-hosted fixed-width channel layout', () => {
   assert.match(tableSource, /table-fixed/);
   assert.match(columnsSource, /hidden w-\[13%\] min-w-0 2xl:table-cell/);
   assert.match(columnsSource, /w-\[20%\] min-w-0 max-w-none/);
+});
+
+test('quota cell renders exhausted status instead of unavailable for zero-limit exhausted channels', () => {
+  const columnsSource = read('features/channels/components/channels-columns.tsx');
+  assert.match(
+    columnsSource,
+    /if \(balances\.length === 0 && allLimits\.length === 0\) \{[\s\S]*?if \(quotaStatus\.status === 'exhausted'\)[\s\S]*?t\('quota\.status\.exhausted'\)[\s\S]*?t\('quota\.label\.unavailable'\)/,
+    'zero-limit exhausted channels (e.g. Mistral Studio free orgs) should show exhausted rather than unavailable'
+  );
 });

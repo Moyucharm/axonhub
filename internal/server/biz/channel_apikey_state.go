@@ -65,6 +65,7 @@ func cloneChannelCredentials(credentials objects.ChannelCredentials) objects.Cha
 	cloned := credentials
 	cloned.APIKeys = slices.Clone(credentials.APIKeys)
 	cloned.VertexAPIKeys = slices.Clone(credentials.VertexAPIKeys)
+	cloned.VertexServiceAccounts = slices.Clone(credentials.VertexServiceAccounts)
 	cloned.APIKeyStates = slices.Clone(credentials.APIKeyStates)
 	return cloned
 }

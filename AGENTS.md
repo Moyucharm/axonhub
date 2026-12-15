@@ -10,6 +10,10 @@ This file provides guidance to AI coding assistants when working with code in th
 2. Do NOT restart the development server — it's already started and managed.
 3. All summary files should be stored in `.agents/summary` directory if available.
 
+## 本地项目背景
+
+涉及本机部署或提交分支时，若存在 `.agents/local/project-context.md`，先读取该文件。该目录仅供本地参考，里面的路径和命令不应复制到提交、PR 或公开文档。
+
 ## 文件头
 
 新增 Go、TypeScript、TSX 源文件时，在 `package` 子句或 `import` 之前写文件头。Go 文件已有 package 文档注释时，文件头放在文档注释之前，不要替换它。
@@ -59,7 +63,8 @@ This is a personal fork (`自用` branch). The baseline for self-hosted versions
 - The user decides whether and how much to bump the enhancement number; there is no fixed step. A pure upstream release integration may retain the enhancement number when approved. Never reset it when moving to a new upstream release, and ask when unsure. At publication, `internal/build/VERSION` and the full git tag must match; an uncommitted integration may update VERSION without creating a tag.
 - `internal/build/VERSION` must contain only the plain version string (no comments) — it is parsed by semver after TrimSpace.
 - When a new upstream release is published, follow the upgrade flow in `DIFF.md` §5: rebase self-hosted features onto the new release, review overlapping features (upstream #2180/#2156 overlap with Key Pool auto-disable and channel cooldown), then update version/tag/image and refresh `DIFF.md`.
-- Current self-hosted release: `v1.0.0-rc.5+azusa.v0.6.14` (official tag `v1.0.0-rc.5@32e476e1`, merge `e423cdc9`; see `DIFF.md` §2.11). Publish via `docker-selfhosted.yml`; deployment is separate. Previous published version: `v1.0.0-rc.4+azusa.v0.6.12` (`9dec3c6b`, merge `35245033`).
+- Current integration: `v1.0.0-rc.6+azusa.v0.6.14` (official `v1.0.0-rc.6@8f550466`, based on `自用@717f5d21`; see `DIFF.md` §2.12). The enhancement number was retained by agreement. This integration is local only.
+- Latest published self-hosted release: `v1.0.0-rc.5+azusa.v0.6.14` (official tag `v1.0.0-rc.5@32e476e1`, merge `e423cdc9`; see `DIFF.md` §2.11). Publish via `docker-selfhosted.yml`; deployment is separate. Previous published version: `v1.0.0-rc.4+azusa.v0.6.12` (`9dec3c6b`, merge `35245033`).
 
 ## Project Overview
 
@@ -67,7 +72,7 @@ AxonHub is an all-in-one AI development platform that serves as a unified API ga
 
 ## Technology Stack
 
-- **Backend**: Go 1.27.4 with Gin, Ent ORM, gqlgen, FX
+- **Backend**: Go 1.27.5 with Gin, Ent ORM, gqlgen, FX
 - **Frontend**: React 19 + TypeScript, TanStack Router/Query, Zustand, Tailwind CSS
 
 ## Backend Structure

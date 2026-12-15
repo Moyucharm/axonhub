@@ -465,6 +465,32 @@ func TestChannelService_SuccessClearsAPIKeyErrorCounts(t *testing.T) {
 	require.False(t, keyExists)
 }
 
+func TestChannelService_RealtimeCredentialSuccessClearsErrorCounts(t *testing.T) {
+	client := enttest.NewEntClient(t, "sqlite3", "file:ent?mode=memory&_fk=0")
+	defer client.Close()
+	ctx := authz.WithTestBypass(ent.NewContext(context.Background(), client))
+	svc := newTestChannelService(client)
+	ch := createTestChannelWithAPIKeys(t, client, ctx, "realtime-success", []string{"key1", "key2"})
+	credentials := ch.Credentials
+	credentials.APIKeyStates = []objects.ChannelAPIKeyState{{Key: "key1", FailureCount: 2}, {Key: "key2", FailureCount: 1}}
+	_, err := ch.Update().SetCredentials(credentials).Save(ctx)
+	require.NoError(t, err)
+	svc.apiKeyErrorCounts = map[int]map[string]map[int]int{
+		ch.ID: {"key1": {401: 2}, "key1:rule:0": {0: 2}, "key2": {401: 1}},
+	}
+	svc.RecordRealtimeCredentialSuccess(ctx, ch.ID, "key1")
+	stored, err := client.Channel.Get(ctx, ch.ID)
+	require.NoError(t, err)
+	require.Len(t, stored.Credentials.APIKeyStates, 2)
+	require.Zero(t, stored.Credentials.APIKeyStates[0].FailureCount)
+	require.Equal(t, 1, stored.Credentials.APIKeyStates[1].FailureCount)
+	svc.apiKeyErrorCountsLock.Lock()
+	defer svc.apiKeyErrorCountsLock.Unlock()
+	require.NotContains(t, svc.apiKeyErrorCounts[ch.ID], "key1")
+	require.NotContains(t, svc.apiKeyErrorCounts[ch.ID], "key1:rule:0")
+	require.Contains(t, svc.apiKeyErrorCounts[ch.ID], "key2")
+}
+
 func TestChannelService_MultipleStatusCodes(t *testing.T) {
 	client := enttest.NewEntClient(t, "sqlite3", "file:ent?mode=memory&_fk=0")
 	defer client.Close()

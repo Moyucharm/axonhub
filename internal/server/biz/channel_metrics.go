@@ -512,6 +512,45 @@ func (cm *channelMetrics) getOrCreateTimeSlot(ts int64, endTime time.Time, windo
 	return slot
 }
 
+// Keep the HTTP and Realtime success paths on the same persistent failure counters.
+func (svc *ChannelService) clearAutoDisableCountsOnSuccess(ctx context.Context, perf *PerformanceRecord) {
+	if err := svc.resetChannelFailure(ctx, perf.ChannelID); err != nil {
+		log.Warn(ctx, "Failed to reset persistent channel failure state",
+			log.Int("channel_id", perf.ChannelID),
+			log.Cause(err),
+		)
+	}
+
+	// Clear in-memory key counters for every keyed request, but only
+	// persist a key streak reset for managed key pools.
+	if perf.APIKey != "" {
+		svc.apiKeyErrorCountsLock.Lock()
+
+		rulePrefix := perf.APIKey + ":rule:"
+		if svc.apiKeyErrorCounts[perf.ChannelID] != nil {
+			delete(svc.apiKeyErrorCounts[perf.ChannelID], perf.APIKey)
+			for key := range svc.apiKeyErrorCounts[perf.ChannelID] {
+				if strings.HasPrefix(key, rulePrefix) {
+					delete(svc.apiKeyErrorCounts[perf.ChannelID], key)
+				}
+			}
+		}
+		for key := range svc.apiKeyRuleActionsInFlight[perf.ChannelID] {
+			if strings.HasPrefix(key, rulePrefix) {
+				svc.apiKeyRuleActionsInFlight[perf.ChannelID][key] = true
+			}
+		}
+
+		svc.apiKeyErrorCountsLock.Unlock()
+		if err := svc.resetAPIKeyFailure(ctx, perf.ChannelID, perf.APIKey); err != nil {
+			log.Warn(ctx, "Failed to reset persistent API key failure state",
+				log.Int("channel_id", perf.ChannelID),
+				log.Cause(err),
+			)
+		}
+	}
+}
+
 // RecordPerformance records performance metrics to the in-memory cache.
 func (svc *ChannelService) RecordPerformance(ctx context.Context, perf *PerformanceRecord) {
 	if perf == nil || !perf.IsValid() {
@@ -526,43 +565,7 @@ func (svc *ChannelService) RecordPerformance(ctx context.Context, perf *Performa
 
 	if perf.Success {
 		if !perf.SkipAutoDisable {
-			if err := svc.resetChannelFailure(ctx, perf.ChannelID); err != nil {
-				log.Warn(ctx, "Failed to reset persistent channel failure state",
-					log.Int("channel_id", perf.ChannelID),
-					log.Cause(err),
-				)
-			}
-
-			// Clear in-memory key counters for every keyed request, but only
-			// persist a key streak reset for managed key pools.
-			if perf.APIKey != "" {
-				svc.apiKeyErrorCountsLock.Lock()
-
-				rulePrefix := perf.APIKey + ":rule:"
-				if svc.apiKeyErrorCounts[perf.ChannelID] != nil {
-					delete(svc.apiKeyErrorCounts[perf.ChannelID], perf.APIKey)
-					for key := range svc.apiKeyErrorCounts[perf.ChannelID] {
-						if strings.HasPrefix(key, rulePrefix) {
-							delete(svc.apiKeyErrorCounts[perf.ChannelID], key)
-						}
-					}
-				}
-				for key := range svc.apiKeyRuleActionsInFlight[perf.ChannelID] {
-					if strings.HasPrefix(key, rulePrefix) {
-						svc.apiKeyRuleActionsInFlight[perf.ChannelID][key] = true
-					}
-				}
-
-				svc.apiKeyErrorCountsLock.Unlock()
-				if err := svc.resetAPIKeyFailure(ctx, perf.ChannelID, perf.APIKey); err != nil {
-					log.Warn(ctx, "Failed to reset persistent API key failure state",
-						log.Int("channel_id", perf.ChannelID),
-						log.Cause(err),
-					)
-				}
-			}
-		}
-		if !perf.SkipAutoDisable {
+			svc.clearAutoDisableCountsOnSuccess(ctx, perf)
 			svc.onAPIKeySuccess(perf.ChannelID, perf.APIKey)
 		}
 	} else if !perf.Canceled && !perf.SkipAutoDisable {
@@ -588,27 +591,38 @@ func (svc *ChannelService) RecordPerformance(ctx context.Context, perf *Performa
 		}
 	}
 
-	windowSize := svc.performanceWindowSeconds()
+	svc.recordPerformanceMetrics(ctx, perf)
+}
 
+// RecordRealtimePerformance updates load-balancer metrics without applying the
+// ordinary HTTP path's API-key success rotation or automatic channel disable policy.
+func (svc *ChannelService) RecordRealtimePerformance(ctx context.Context, perf *PerformanceRecord) {
+	if perf == nil || !perf.IsValid() {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error(ctx, "panic in record realtime performance", log.Any("panic", r))
+		}
+	}()
+	svc.recordPerformanceMetrics(ctx, perf)
+}
+
+func (svc *ChannelService) recordPerformanceMetrics(ctx context.Context, perf *PerformanceRecord) {
+	windowSize := svc.performanceWindowSeconds()
 	cm := svc.getOrCreateChannelMetrics(perf.ChannelID, windowSize)
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
-	ts := perf.EndTime.Unix()
-
-	// Get or create time slot for this second
-	slot := cm.getOrCreateTimeSlot(ts, perf.EndTime, windowSize)
+	slot := cm.getOrCreateTimeSlot(perf.EndTime.Unix(), perf.EndTime, windowSize)
 	if slot == nil {
 		return
 	}
-
-	// Record success or failure
 	if perf.Success {
 		cm.recordSuccess(slot, perf)
 	} else if !perf.Canceled {
 		cm.recordFailure(slot, perf)
 	}
-
 	if log.DebugEnabled(ctx) {
 		keySuffix := ""
 		if len(perf.APIKey) >= 4 {
@@ -616,7 +630,7 @@ func (svc *ChannelService) RecordPerformance(ctx context.Context, perf *Performa
 		}
 		log.Debug(ctx, "recorded performance metrics",
 			log.Int("channel_id", perf.ChannelID),
-			log.String("key_suffix", keySuffix), // Only log last 4 chars for security
+			log.String("key_suffix", keySuffix),
 			log.Bool("success", perf.Success),
 			log.Any("error_code", perf.ResponseStatusCode),
 		)

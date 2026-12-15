@@ -617,7 +617,7 @@ func shouldForceNonStreamingForCandidate(candidate *ChannelModelsCandidate, req 
 }
 
 func selectOutboundForCandidate(candidate *ChannelModelsCandidate) transformer.Outbound {
-	if candidate == nil || candidate.Channel == nil {
+	if candidate == nil || candidate.Channel == nil || candidate.Channel.RealtimeOnly() {
 		return nil
 	}
 
@@ -663,7 +663,7 @@ func (p *PersistentOutboundTransformer) refreshCandidateAPIFormat(
 
 	entry := candidate.Models[modelIndex]
 	endpoints, forced := applyForcedAPIFormats(ctx, candidate.Channel, []biz.ChannelModelEntry{entry}, requestModel, candidate.Channel.ResolveEndpoints())
-	candidate.APIFormat = selectEndpointAPIFormat(ctx, endpoints, req, forced)
+	candidate.APIFormat = selectEndpointAPIFormat(ctx, candidate.Channel, endpoints, req, forced)
 }
 
 // APIFormat returns the API format of the transformer.
@@ -748,7 +748,9 @@ func (p *PersistentOutboundTransformer) TransformRequest(ctx context.Context, re
 	}
 
 	// Apply channel transform options to create a new request
-	llmRequest = applyTransformOptions(llmRequest, candidate.Channel.Settings)
+	var prunedImages bool
+	llmRequest, prunedImages = applyTransformOptionsWithStatus(llmRequest, candidate.Channel.Settings)
+	p.state.SkipRequestBodyPassThrough = prunedImages
 	llmRequest = applyReasoningEffortMapping(llmRequest, candidate.Channel.Settings)
 	llmRequest = applyModelDefaultMaxTokens(llmRequest, candidate, outboundFormat)
 	for _, middleware := range p.outboundLlmRequestMiddlewares {
@@ -791,8 +793,19 @@ func (p *PersistentOutboundTransformer) TransformRequest(ctx context.Context, re
 		}
 	}
 
+	transformStarted := time.Now()
 	httpRequest, err := p.wrapped.TransformRequest(ctx, llmRequest)
 	if err != nil {
+		if credentialErr, ok := errors.AsType[*biz.VertexCredentialError](err); ok {
+			p.state.Perf = &biz.PerformanceRecord{
+				ChannelID: candidate.Channel.ID,
+				APIKey:    credentialErr.CredentialRef,
+				StartTime: transformStarted,
+				Stream:    llmRequest.Stream != nil && *llmRequest.Stream,
+			}
+			p.state.Perf.MarkFailedWithMessage(ExtractErrorCode(err), extractErrorMessageForMatching(err))
+			p.state.ChannelService.AsyncRecordPerformance(ctx, p.state.Perf)
+		}
 		return nil, err
 	}
 
@@ -1014,6 +1027,7 @@ func (p *PersistentOutboundTransformer) NextChannel(ctx context.Context) error {
 	// Reset request execution for the new candidate
 	p.state.RequestExec = nil
 	p.state.PassThroughApplied = false
+	p.state.SkipRequestBodyPassThrough = false
 
 	candidate := p.state.ChannelModelsCandidates[p.state.CurrentCandidateIndex]
 	p.state.CurrentCandidate = candidate
@@ -1172,6 +1186,7 @@ func (p *PersistentOutboundTransformer) PrepareForRetry(ctx context.Context) err
 	// Reset request execution for the same channel.
 	p.state.RequestExec = nil
 	p.state.PassThroughApplied = false
+	p.state.SkipRequestBodyPassThrough = false
 	p.state.CleanEOFCompletionEvidence = false
 	p.state.StreamCompleted = false
 	p.state.OutboundStreamTerminal = streamTerminalNone
@@ -1236,7 +1251,7 @@ func (p *PersistentOutboundTransformer) SameChannelRetryLimit(defaultLimit int) 
 		// Keep the pre-refresh cap: disabled attempted keys must not consume the
 		// opportunity to try the last remaining key. PrepareForRetry separately
 		// checks the actual untried set, including duplicate credentials.
-		keyLimit := max(len(ch.Credentials.GetEnabledAPIKeys(ch.DisabledAPIKeys))-1, 0)
+		keyLimit := max(len(ch.Credentials.GetEnabledCredentialRefs(ch.DisabledAPIKeys))-1, 0)
 		if p.keyPoolRetryLimit != nil {
 			keyLimit = *p.keyPoolRetryLimit
 		}
@@ -1250,7 +1265,7 @@ func (p *PersistentOutboundTransformer) canRetryWithAnotherPoolKey() bool {
 		return false
 	}
 	ch := p.state.CurrentCandidate.Channel
-	if (!ch.Credentials.IsAPIKeyPool() && p.keyPoolRetryLimit == nil) || len(ch.Credentials.GetEnabledAPIKeys(ch.DisabledAPIKeys)) == 0 {
+	if (!ch.Credentials.IsAPIKeyPool() && p.keyPoolRetryLimit == nil) || len(ch.Credentials.GetEnabledCredentialRefs(ch.DisabledAPIKeys)) == 0 {
 		return false
 	}
 	limit := p.SameChannelRetryLimit(p.state.settings().RetryPolicy.MaxSingleChannelRetries)

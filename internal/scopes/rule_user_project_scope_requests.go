@@ -15,7 +15,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/request"
 )
 
-// UserProjectScopeReadRequestsRule restricts project request and usage log reads.
+// UserProjectScopeReadRequestsRule restricts reads of requests, executions, and usage logs.
 // Members see their own Playground records and API requests permitted by key visibility;
 // project owners and system-scoped users can audit all records in the project.
 func UserProjectScopeReadRequestsRule(requiredScope ScopeSlug) privacy.QueryRule {
@@ -61,10 +61,10 @@ func UserProjectScopeReadRequestsRule(requiredScope ScopeSlug) privacy.QueryRule
 					),
 				),
 			))
-		case *ent.UsageLogFilter:
+		case interface{ WhereHasRequestWith(...predicate.Request) }:
 			q.WhereHasRequestWith(memberVisibleRequest(currentUser.ID))
-		case *ent.RequestExecutionFilter:
-			q.WhereHasRequestWith(memberVisibleRequest(currentUser.ID))
+		default:
+			return privacy.Denyf("Cannot filter requests for %T", q)
 		}
 
 		return privacy.Allowf("User %d can query permitted requests in project %d", currentUser.ID, projectID)

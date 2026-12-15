@@ -31,7 +31,7 @@ func (ch *Channel) HasUntriedAPIKey(ctx context.Context) bool {
 	if ch.apiKeyOverride != "" {
 		return true
 	}
-	for _, key := range ch.Credentials.GetEnabledAPIKeys(ch.DisabledAPIKeys) {
+	for _, key := range ch.Credentials.GetEnabledCredentialRefs(ch.DisabledAPIKeys) {
 		if !contexts.IsChannelAPIKeyExcluded(ctx, key) {
 			return true
 		}

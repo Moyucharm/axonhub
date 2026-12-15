@@ -21,6 +21,7 @@ import { type ProviderModel, type ProvidersData } from '@/features/models/data/p
 import { useGeneralSettings } from '@/features/system/data/system';
 import { useChannels } from '../context/channels-context';
 import { useChannelModelPrices, useSaveChannelModelPrices } from '../data/channels';
+import { isValidDefaultExchangeRate, resolveDefaultExchangeRate } from '../utils/default-exchange-rate';
 import {
   PricingMode,
   PriceItemCode,
@@ -30,24 +31,32 @@ import {
 } from '../data/schema';
 import { findCatalogPriceMatch, hasUsableCatalogCost, type CatalogPriceMatchMethod } from '../utils/price-model-match';
 
-const priceItemCodes = ['prompt_tokens', 'completion_tokens', 'prompt_cached_tokens', 'prompt_write_cached_tokens'] as const;
+const priceItemCodes = [
+  'prompt_tokens',
+  'completion_tokens',
+  'prompt_cached_tokens',
+  'prompt_write_cached_tokens',
+  'realtime_input_text_tokens',
+  'realtime_input_audio_tokens',
+  'realtime_output_text_tokens',
+  'realtime_output_audio_tokens',
+  'realtime_input_image_tokens',
+  'realtime_cached_input_text_tokens',
+  'realtime_cached_input_audio_tokens',
+  'realtime_translation_audio_samples',
+  'realtime_cached_input_image_tokens',
+] as const;
 const pricingModes = ['flat_fee', 'usage_per_unit', 'usage_tiered', 'usage_volume'] as const;
 const promptWriteCacheVariantCodes = ['five_min', 'one_hour'] as const;
 
-// Original USD-to-CNY fallback for prices from the model library.
-const FALLBACK_EXCHANGE_RATE = 7.14;
 const EXCHANGE_RATE_STORAGE_KEY = 'channels-model-price-default-exchange-rate';
 
-function isValidDefaultExchangeRate(rate: unknown): rate is number {
-  return typeof rate === 'number' && Number.isFinite(rate) && rate > 0;
-}
-
-function readDefaultExchangeRate(): number {
+function readDefaultExchangeRate(currencyCode?: string): number | null {
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(EXCHANGE_RATE_STORAGE_KEY) ?? 'null');
-    return isValidDefaultExchangeRate(stored) ? stored : FALLBACK_EXCHANGE_RATE;
+    return resolveDefaultExchangeRate(stored, currencyCode);
   } catch {
-    return FALLBACK_EXCHANGE_RATE;
+    return resolveDefaultExchangeRate(null, currencyCode);
   }
 }
 
@@ -608,7 +617,7 @@ const PriceCard = memo(function PriceCard({
   source: { prefix: string; model: string; suffix: string; hint: string } | null;
   portalContainer?: HTMLElement | null;
   onAddItem: (priceIndex: number) => void;
-  onModelSelected: (priceIndex: number, modelId: string, previousModelId?: string) => void;
+  onModelSelected: (priceIndex: number, modelId: string, previousModelId?: string) => boolean;
   onDuplicatePrice: (priceIndex: number) => void;
   onRemoveItem: (priceIndex: number, itemIndex: number) => void;
   onRemovePrice: (priceIndex: number) => void;
@@ -662,9 +671,7 @@ const PriceCard = memo(function PriceCard({
                 <FormItem>
                   <Select
                     onValueChange={(value) => {
-                      // The previous id clears the session warning belonging to the old model.
-                      onModelSelected(priceIndex, value, field.value);
-                      field.onChange(value);
+                      if (onModelSelected(priceIndex, value, field.value)) field.onChange(value);
                     }}
                     value={field.value}
                   >
@@ -805,7 +812,8 @@ export function ChannelsModelPriceDialog() {
   const [selectedProviderId, setSelectedProviderId] = useState<string>('');
   const [selectedModelId, setSelectedModelId] = useState<string>('');
   const [multiplier, setMultiplier] = useState<number>(1);
-  const [exchangeRate, setExchangeRate] = useState<number>(FALLBACK_EXCHANGE_RATE);
+  // null until a rate is known: users without read_settings never learn the system currency.
+  const [exchangeRate, setExchangeRate] = useState<number | null>(() => readDefaultExchangeRate(settings?.currencyCode));
 
   useEffect(() => {
     if (!isOpen || !providersData) return;
@@ -815,12 +823,24 @@ export function ChannelsModelPriceDialog() {
     setMultiplier(1);
   }, [defaultProviderId, isOpen, providersData]);
 
-  // Read once per open so a late catalog response preserves the user's current input.
+  // Reset once per open so a late catalog response preserves the user's current input.
+  // The system currency may load after the dialog opens; follow it until the user edits the rate.
+  const exchangeRateEdited = useRef(false);
+  const wasOpen = useRef(false);
+  const currencyCode = settings?.currencyCode;
   useEffect(() => {
-    if (isOpen) {
-      setExchangeRate(readDefaultExchangeRate());
+    if (!isOpen) {
+      wasOpen.current = false;
+      return;
     }
-  }, [isOpen]);
+    if (!wasOpen.current) {
+      wasOpen.current = true;
+      exchangeRateEdited.current = false;
+    }
+    if (!exchangeRateEdited.current) {
+      setExchangeRate(readDefaultExchangeRate(currencyCode));
+    }
+  }, [isOpen, currencyCode]);
 
   function saveDefaultExchangeRate() {
     try {
@@ -1203,6 +1223,7 @@ export function ChannelsModelPriceDialog() {
 
   const applyCatalogPriceToIndex = useCallback(
     (priceIndex: number, providerModel: ProviderModel, options?: { replace?: boolean }) => {
+      if (exchangeRate === null) return;
       const items = options?.replace
         ? buildItemsFromProviderModel(providerModel, multiplier, exchangeRate)
         : mergeItemsWithProviderCost(getValues(`prices.${priceIndex}.price.items`) || [], providerModel, multiplier, exchangeRate);
@@ -1226,6 +1247,11 @@ export function ChannelsModelPriceDialog() {
       }
       if (!hasUsableCatalogCost(found.model)) {
         toast.error(t('price.apply.noCost', { modelId }));
+        return;
+      }
+
+      if (exchangeRate === null) {
+        toast.error(t('price.apply.exchangeRateRequired'));
         return;
       }
 
@@ -1253,25 +1279,30 @@ export function ChannelsModelPriceDialog() {
 
   const onModelSelected = useCallback(
     (priceIndex: number, modelId: string, previousModelId?: string) => {
+      const preferredProviderId = defaultProviderId && providersData?.providers[defaultProviderId] ? defaultProviderId : selectedProviderId;
+      const match = modelId && providersData ? findCatalogPriceMatch(providersData, modelId, preferredProviderId) : null;
+      // Do not clear the previous model or its source when the rate is still unknown.
+      if (match && exchangeRate === null) {
+        toast.error(t('price.apply.exchangeRateRequired'));
+        return false;
+      }
       if (previousModelId && previousModelId !== modelId) {
         dropPriceSource(previousModelId);
       }
-      if (!modelId || !providersData) return;
-      const preferredProviderId = defaultProviderId && providersData.providers[defaultProviderId] ? defaultProviderId : selectedProviderId;
-      const match = findCatalogPriceMatch(providersData, modelId, preferredProviderId);
+      if (!modelId || !providersData) return true;
 
       if (!match) {
         // No catalog price: keep whatever the editor already holds instead of writing a 0.
         dropPriceSource(modelId);
         toast.warning(t('price.apply.noMatch', { modelId }));
-        return;
+        return true;
       }
 
       if (match.method === 'exact') {
         dropPriceSource(modelId);
         applyCatalogPriceToIndex(priceIndex, match.model);
         toast.success(t('price.apply.applied', { modelId }));
-        return;
+        return true;
       }
 
       recordPriceSource(modelId, {
@@ -1286,8 +1317,9 @@ export function ChannelsModelPriceDialog() {
           source: formatCatalogSourceLabel(match.providerId, match.model.id),
         })
       );
+      return true;
     },
-    [applyCatalogPriceToIndex, defaultProviderId, dropPriceSource, providersData, recordPriceSource, selectedProviderId, t]
+    [applyCatalogPriceToIndex, defaultProviderId, dropPriceSource, exchangeRate, providersData, recordPriceSource, selectedProviderId, t]
   );
 
   /**
@@ -1296,6 +1328,10 @@ export function ChannelsModelPriceDialog() {
    */
   const bulkMatchAndFill = useCallback(() => {
     if (!providersData) return;
+    if (exchangeRate === null) {
+      toast.error(t('price.apply.exchangeRateRequired'));
+      return;
+    }
 
     const providerId = selectedProviderId || defaultProviderId;
     const prices = getValues('prices') || [];
@@ -1389,6 +1425,10 @@ export function ChannelsModelPriceDialog() {
 
   const applyManualPriceSource = useCallback(() => {
     if (!manualTargetId || !providersData) return;
+    if (exchangeRate === null) {
+      toast.error(t('price.apply.exchangeRateRequired'));
+      return;
+    }
 
     const selected = catalogSourceOptions.find((option) => option.value === manualSourceKey);
     if (!selected) return;
@@ -1581,8 +1621,11 @@ export function ChannelsModelPriceDialog() {
                         id='channel-price-exchange-rate'
                         data-testid='price-exchange-rate'
                         type='number'
-                        value={exchangeRate}
-                        onChange={(e) => setExchangeRate(parseFloat(e.target.value) || 0)}
+                        value={exchangeRate ?? ''}
+                        onChange={(e) => {
+                          exchangeRateEdited.current = true;
+                          setExchangeRate(parseFloat(e.target.value) || 0);
+                        }}
                         className='h-8 md:w-20'
                         step='any'
                         min='0'

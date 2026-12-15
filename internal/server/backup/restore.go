@@ -713,6 +713,9 @@ func (svc *BackupService) restoreChannelModelPrices(
 
 func (svc *BackupService) restoreChannels(ctx context.Context, db *ent.Client, channels []*BackupChannel, opts RestoreOptions) error {
 	for _, chData := range channels {
+		if chData == nil {
+			continue
+		}
 		legacyZen := chData.Type == channel.LegacyTypeOpencodeZen
 		if legacyZen {
 			chData = normalizeLegacyZenBackup(chData)
@@ -724,10 +727,29 @@ func (svc *BackupService) restoreChannels(ctx context.Context, db *ent.Client, c
 		if err != nil && !ent.IsNotFound(err) {
 			return err
 		}
+		if existing != nil && opts.ChannelConflictStrategy == ConflictStrategySkip {
+			log.Info(ctx, "skipping existing channel", log.String("channel", chData.Name))
+			continue
+		}
+		kind := channelType
+		settings, endpoints, migrated, err := biz.ConvertLegacyChannelRealtime(kind, chData.Settings, chData.Endpoints)
+		if err != nil {
+			return fmt.Errorf("invalid restored legacy Realtime configuration: %w", err)
+		}
+		if settings != nil {
+			if err := biz.ValidateChannelRealtime(kind, settings.Realtime); err != nil {
+				return fmt.Errorf("invalid restored channel Realtime configuration: %w", err)
+			}
+		}
+		if migrated {
+			if err := biz.ValidateEndpoints(endpoints, chData.BaseURL); err != nil {
+				return fmt.Errorf("invalid restored channel endpoints: %w", err)
+			}
+		}
 
 		credentials := chData.Credentials
-		// Check if credentials are empty (no API key and no OAuth)
-		if credentials.APIKey == "" && len(credentials.APIKeys) == 0 && credentials.OAuth == nil {
+		if credentials.APIKey == "" && len(credentials.APIKeys) == 0 && credentials.OAuth == nil &&
+			len(credentials.VertexAPIKeys) == 0 && len(credentials.VertexServiceAccounts) == 0 {
 			continue
 		}
 
@@ -758,12 +780,13 @@ func (svc *BackupService) restoreChannels(ctx context.Context, db *ent.Client, c
 					SetManualModels(chData.ManualModels).
 					SetTags(chData.Tags).
 					SetDefaultTestModel(chData.DefaultTestModel).
-					SetSettings(chData.Settings).
+					SetSettings(settings).
 					SetOrderingWeight(chData.OrderingWeight)
 
-				if legacyZen {
-					update.SetEndpoints(chData.Endpoints)
+				if migrated || legacyZen {
+					update.SetEndpoints(endpoints)
 				}
+
 				if chData.Remark != nil {
 					update.SetRemark(*chData.Remark)
 				} else {
@@ -791,12 +814,13 @@ func (svc *BackupService) restoreChannels(ctx context.Context, db *ent.Client, c
 				SetManualModels(chData.ManualModels).
 				SetTags(chData.Tags).
 				SetDefaultTestModel(chData.DefaultTestModel).
-				SetSettings(chData.Settings).
+				SetSettings(settings).
 				SetOrderingWeight(chData.OrderingWeight)
 
-			if legacyZen {
-				create.SetEndpoints(chData.Endpoints)
+			if migrated || legacyZen {
+				create.SetEndpoints(endpoints)
 			}
+
 			if chData.Remark != nil {
 				create.SetRemark(*chData.Remark)
 			}

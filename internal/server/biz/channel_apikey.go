@@ -32,6 +32,16 @@ type apiKeyFailurePolicy struct {
 	Reason            string
 }
 
+// GetChannelForCredentialTest loads metadata before a forced credential is selected.
+// It deliberately avoids constructing an outbound from an all-disabled key set.
+func (svc *ChannelService) GetChannelForCredentialTest(ctx context.Context, channelID int) (*Channel, error) {
+	entity, err := svc.entFromContext(ctx).Channel.Get(ctx, channelID)
+	if err != nil {
+		return nil, fmt.Errorf("channel not found: %w", err)
+	}
+	return buildChannel(entity, svc.httpClient), nil
+}
+
 // DisableAPIKey 禁用指定 key；若所有 key 都不可用则禁用 channel.
 func (svc *ChannelService) DisableAPIKey(
 	ctx context.Context,
@@ -415,14 +425,14 @@ func (svc *ChannelService) DeleteDisabledAPIKeys(ctx context.Context, channelID 
 			return nil, fmt.Errorf("cannot delete API keys for OAuth channels")
 		}
 
-		allKeys := ch.Credentials.GetAllAPIKeys()
+		allKeys := ch.Credentials.GetAllCredentialRefs()
 		matched := make(map[string]struct{}, len(requested))
 		for _, key := range allKeys {
 			if _, found := requested[key]; found {
 				matched[key] = struct{}{}
 			}
 		}
-		if len(matched) == 0 {
+		if len(matched) == 0 && ch.Type != channel.TypeGeminiVertex {
 			preserved = false
 			removedCount = 0
 			return nil, nil
@@ -438,7 +448,7 @@ func (svc *ChannelService) DeleteDisabledAPIKeys(ctx context.Context, channelID 
 				remaining++
 			}
 		}
-		preserved = remaining == 0
+		preserved = len(allKeys) > 0 && remaining == 0
 		if preserved {
 			// Preserve a real key in channel order. Request-only values must never
 			// become credentials.
@@ -458,6 +468,10 @@ func (svc *ChannelService) DeleteDisabledAPIKeys(ctx context.Context, channelID 
 			_, remove := keysToRemove[binding.APIKey]
 			return remove
 		})
+		credentials.VertexServiceAccounts = slices.DeleteFunc(credentials.VertexServiceAccounts, func(account objects.GCPCredential) bool {
+			_, remove := keysToRemove[account.CredentialRef()]
+			return remove
+		})
 		credentials.APIKeyStates = lo.Reject(credentials.APIKeyStates, func(state objects.ChannelAPIKeyState, _ int) bool {
 			_, requestedKey := matched[state.Key]
 			return requestedKey
@@ -467,6 +481,10 @@ func (svc *ChannelService) DeleteDisabledAPIKeys(ctx context.Context, channelID 
 		// preserved to satisfy the last-key compatibility contract.
 		disabledKeys := lo.Reject(ch.DisabledAPIKeys, func(disabled objects.DisabledAPIKey, _ int) bool {
 			_, requestedKey := matched[disabled.Key]
+			if ch.Type == channel.TypeGeminiVertex {
+				// A removed service account may leave a stale disable record.
+				_, requestedKey = requested[disabled.Key]
+			}
 			return requestedKey
 		})
 		mutation := &channelAPIKeyStateMutation{
@@ -559,7 +577,7 @@ func (svc *ChannelService) recordAPIKeyFailure(
 				return disabled.Key == key && disabled.QuotaDisabled
 			})
 		}
-		if acted && policy.DeleteOnThreshold && len(credentials.GetAllAPIKeys()) > 1 {
+		if acted && policy.DeleteOnThreshold && len(credentials.GetAllCredentialRefs()) > 1 {
 			credentials.APIKeys = lo.Reject(credentials.APIKeys, func(candidate string, _ int) bool {
 				return candidate == key
 			})
@@ -568,6 +586,9 @@ func (svc *ChannelService) recordAPIKeyFailure(
 			}
 			credentials.VertexAPIKeys = lo.Reject(credentials.VertexAPIKeys, func(binding objects.VertexAPIKey, _ int) bool {
 				return binding.APIKey == key
+			})
+			credentials.VertexServiceAccounts = slices.DeleteFunc(credentials.VertexServiceAccounts, func(account objects.GCPCredential) bool {
+				return account.CredentialRef() == key
 			})
 			credentials.APIKeyStates = lo.Reject(credentials.APIKeyStates, func(candidate objects.ChannelAPIKeyState, _ int) bool {
 				return candidate.Key == key
