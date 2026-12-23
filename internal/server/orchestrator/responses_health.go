@@ -13,10 +13,14 @@ func withoutResponsesRecoveryPenalty(m pipeline.Middleware) pipeline.Middleware 
 	return &responsesHealthMiddleware{Middleware: m}
 }
 
+type probeLeaseReleaser interface {
+	releaseProbeLease()
+}
+
 func (m *responsesHealthMiddleware) OnOutboundRawError(ctx context.Context, err error) {
 	if shared.IsResponsesRecoveryError(err) {
-		if tracker, ok := m.Middleware.(*modelCircuitBreakerTracker); ok {
-			tracker.releaseProbeLease()
+		if releaser, ok := m.Middleware.(probeLeaseReleaser); ok {
+			releaser.releaseProbeLease()
 		}
 		return
 	}

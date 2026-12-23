@@ -53,6 +53,10 @@ func NewChatCompletionOrchestrator(
 
 	// Initialize model circuit breaker
 	modelCircuitBreaker := biz.NewModelCircuitBreaker()
+	weightAdaptiveCooldown := channelLimiterManager.WeightAdaptiveCooldown()
+	if weightAdaptiveCooldown == nil {
+		weightAdaptiveCooldown = NewWeightAdaptiveCooldownTracker()
+	}
 
 	rateLimitStrategy := NewRateLimitAwareStrategy(rateLimitTracker, channelLimiterManager)
 
@@ -60,6 +64,12 @@ func NewChatCompletionOrchestrator(
 		NewErrorAwareStrategy(),
 		NewWeightRoundRobinStrategy(),
 		NewLatencyAwareStrategy(),
+		rateLimitStrategy,
+	)
+
+	weightAdaptiveLoadBalancer := NewLoadBalancer(nil, channelService,
+		NewWeightStrategy(),
+		NewWeightAdaptiveCooldownStrategy(weightAdaptiveCooldown),
 		rateLimitStrategy,
 	)
 
@@ -98,10 +108,12 @@ func NewChatCompletionOrchestrator(
 		channelLimiterMetrics:      channelLimiterMetrics,
 		rateLimitTracker:           rateLimitTracker,
 		adaptiveLoadBalancer:       adaptiveLoadBalancer,
+		weightAdaptiveLoadBalancer: weightAdaptiveLoadBalancer,
 		failoverLoadBalancer:       failoverLoadBalancer,
 		circuitBreakerLoadBalancer: circuitBreakerLoadBalancer,
 		roundRobinLoadBalancer:     roundRobinLoadBalancer,
 		modelCircuitBreaker:        modelCircuitBreaker,
+		weightAdaptiveCooldown:     weightAdaptiveCooldown,
 		quotaProvider:              quotaProvider,
 		Plugins:                    plugins,
 		proxy:                      nil,
@@ -130,6 +142,7 @@ type ChatCompletionOrchestrator struct {
 	channelSelector CandidateSelector
 	// The load balancer for channel load balancing.
 	adaptiveLoadBalancer       *LoadBalancer
+	weightAdaptiveLoadBalancer *LoadBalancer
 	failoverLoadBalancer       *LoadBalancer
 	circuitBreakerLoadBalancer *LoadBalancer
 	roundRobinLoadBalancer     *LoadBalancer
@@ -143,6 +156,8 @@ type ChatCompletionOrchestrator struct {
 	rateLimitTracker *ChannelRequestTracker
 	// The model circuit breaker for circuit-breaker load balancing.
 	modelCircuitBreaker *biz.ModelCircuitBreaker
+	// The shared cooldown tracker for weight-adaptive load balancing.
+	weightAdaptiveCooldown *WeightAdaptiveCooldownTracker
 	// The provider quota status provider for quota-aware load balancing and selection.
 	quotaProvider ProviderQuotaStatusProvider
 
@@ -262,6 +277,7 @@ func (processor *ChatCompletionOrchestrator) Process(ctx context.Context, reques
 		CandidateSelector:     processor.channelSelector,
 		LoadBalancers: map[string]*LoadBalancer{
 			biz.LoadBalancerStrategyAdaptive:       processor.adaptiveLoadBalancer,
+			biz.LoadBalancerStrategyWeightAdaptive: processor.weightAdaptiveLoadBalancer,
 			biz.LoadBalancerStrategyFailover:       processor.failoverLoadBalancer,
 			biz.LoadBalancerStrategyCircuitBreaker: processor.circuitBreakerLoadBalancer,
 			biz.LoadBalancerStrategyRoundRobin:     processor.roundRobinLoadBalancer,
@@ -370,6 +386,7 @@ func (processor *ChatCompletionOrchestrator) Process(ctx context.Context, reques
 		withoutResponsesRecoveryPenalty(withPerformanceRecording(outbound)),
 
 		withoutResponsesRecoveryPenalty(withModelCircuitBreaker(outbound, processor.modelCircuitBreaker)),
+		withoutResponsesRecoveryPenalty(withWeightAdaptiveCooldown(outbound, processor.weightAdaptiveCooldown)),
 
 		// The request execution middleware must be the final middleware
 		// to ensure that the request execution is created with the correct request bodys.
@@ -493,7 +510,7 @@ func maybeEvaluateChannelAPIKeyRulesOnFailure(
 	outbound *PersistentOutboundTransformer,
 	rawErr error,
 ) {
-	if isLocalAdmissionError(rawErr) {
+	if isLocalAdmissionError(rawErr) || errors.Is(rawErr, errSkipCandidateByWeightAdaptiveProbe) {
 		return
 	}
 	if outbound == nil || outbound.state == nil || outbound.state.ChannelService == nil {

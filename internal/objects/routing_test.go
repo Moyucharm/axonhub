@@ -27,6 +27,7 @@ func TestModelSettingsUnmarshalJSONNormalizesLegacyDefault(t *testing.T) {
 
 func TestRoutingPolicyValidation(t *testing.T) {
 	require.True(t, IsValidLoadBalancerStrategy(RoutingPolicyDefault))
+	require.True(t, IsValidLoadBalancerStrategy(LoadBalancerStrategyWeightAdaptive))
 	require.True(t, IsValidLoadBalancerStrategy(LoadBalancerStrategyRoundRobin))
 	require.False(t, IsValidLoadBalancerStrategy("unknown"))
 	require.True(t, IsValidTraceStickyMode(RoutingPolicyDefault))

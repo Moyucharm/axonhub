@@ -130,7 +130,7 @@ func (m *performanceRecording) OnOutboundLlmStream(ctx context.Context, stream s
 }
 
 func (m *performanceRecording) OnOutboundRawError(ctx context.Context, err error) {
-	if isLocalAdmissionError(err) {
+	if isLocalAdmissionError(err) || errors.Is(err, errSkipCandidateByWeightAdaptiveProbe) {
 		return
 	}
 	// Record performance metrics for failed requests

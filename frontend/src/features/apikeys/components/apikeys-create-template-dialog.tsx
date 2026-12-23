@@ -197,13 +197,15 @@ export function ApiKeyCreateTemplateDialog({ open, onOpenChange }: ApiKeyCreateT
                           <FormDescription className='mt-1 text-xs'>
                             {field.value === 'adaptive'
                               ? t('system.retry.loadBalancerStrategy.documentation.adaptive')
-                              : field.value === 'failover'
-                                ? t('system.retry.loadBalancerStrategy.documentation.failover')
-                                : field.value === 'circuit-breaker'
-                                  ? t('system.retry.loadBalancerStrategy.documentation.circuit-breaker')
-                                  : field.value === 'round-robin'
-                                    ? t('system.retry.loadBalancerStrategy.documentation.round-robin')
-                                    : t('apikeys.profiles.loadBalancerStrategyDescription')}
+                              : field.value === 'weight-adaptive'
+                                ? t('system.retry.loadBalancerStrategy.documentation.weight-adaptive')
+                                : field.value === 'failover'
+                                  ? t('system.retry.loadBalancerStrategy.documentation.failover')
+                                  : field.value === 'circuit-breaker'
+                                    ? t('system.retry.loadBalancerStrategy.documentation.circuit-breaker')
+                                    : field.value === 'round-robin'
+                                      ? t('system.retry.loadBalancerStrategy.documentation.round-robin')
+                                      : t('apikeys.profiles.loadBalancerStrategyDescription')}
                           </FormDescription>
                         </div>
                         <FormControl>
@@ -217,6 +219,7 @@ export function ApiKeyCreateTemplateDialog({ open, onOpenChange }: ApiKeyCreateT
                             <SelectContent>
                               <SelectItem value='default'>{t('apikeys.profiles.loadBalancerStrategyPlaceholder')}</SelectItem>
                               <SelectItem value='adaptive'>{t('system.retry.loadBalancerStrategy.options.adaptive')}</SelectItem>
+                              <SelectItem value='weight-adaptive'>{t('system.retry.loadBalancerStrategy.options.weightAdaptive')}</SelectItem>
                               <SelectItem value='failover'>{t('system.retry.loadBalancerStrategy.options.failover')}</SelectItem>
                               <SelectItem value='circuit-breaker'>
                                 {t('system.retry.loadBalancerStrategy.options.circuitBreaker')}

@@ -1061,7 +1061,9 @@ func (p *PersistentOutboundTransformer) CanRetry(err error) bool {
 		return false
 	}
 
-	if errors.Is(err, errSkipCandidateByCircuitBreaker) || errors.Is(err, errKeyPoolExhausted) {
+	if errors.Is(err, errSkipCandidateByCircuitBreaker) ||
+		errors.Is(err, errSkipCandidateByWeightAdaptiveProbe) ||
+		errors.Is(err, errKeyPoolExhausted) {
 		return false
 	}
 

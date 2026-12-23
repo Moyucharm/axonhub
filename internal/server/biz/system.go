@@ -275,6 +275,9 @@ const (
 	// LoadBalancerStrategyAdaptive is a dynamic load balancer strategy that adapts to the current load.
 	LoadBalancerStrategyAdaptive = "adaptive"
 
+	// LoadBalancerStrategyWeightAdaptive orders channels primarily by weight while cooling down failing channel-model pairs with exponential backoff.
+	LoadBalancerStrategyWeightAdaptive = "weight-adaptive"
+
 	// LoadBalancerStrategyFailover is a deterministic load balancer strategy that fails over to the next available channel based on the weight of the channels.
 	LoadBalancerStrategyFailover = "failover"
 
@@ -320,7 +323,7 @@ type RetryPolicy struct {
 	// Set to 0 to disable. Values above 600 seconds are clamped.
 	NonStreamResponseTimeoutSeconds int `json:"non_stream_response_timeout_seconds"`
 	// LoadBalancerStrategy defines which channel load balancer strategy to use.
-	// Supported values: "adaptive", "failover", "circuit-breaker", "round-robin".
+	// Supported values: "adaptive", "weight-adaptive", "failover", "circuit-breaker", "round-robin".
 	LoadBalancerStrategy string `json:"load_balancer_strategy"`
 	// TraceStickyMode controls whether the most recently selected channel from
 	// the current trace or thread is selected before normal load balancing.
@@ -1280,6 +1283,7 @@ func normalizeRetryPolicy(policy *RetryPolicy) {
 
 	switch policy.LoadBalancerStrategy {
 	case LoadBalancerStrategyAdaptive,
+		LoadBalancerStrategyWeightAdaptive,
 		LoadBalancerStrategyFailover,
 		LoadBalancerStrategyCircuitBreaker,
 		LoadBalancerStrategyRoundRobin:

@@ -9,6 +9,7 @@ const (
 	RoutingPolicyDefault = "default"
 
 	LoadBalancerStrategyAdaptive       = "adaptive"
+	LoadBalancerStrategyWeightAdaptive = "weight-adaptive"
 	LoadBalancerStrategyFailover       = "failover"
 	LoadBalancerStrategyCircuitBreaker = "circuit-breaker"
 	LoadBalancerStrategyRoundRobin     = "round-robin"
@@ -30,6 +31,7 @@ func IsValidLoadBalancerStrategy(value string) bool {
 	switch NormalizeRoutingPolicyValue(value) {
 	case RoutingPolicyDefault,
 		LoadBalancerStrategyAdaptive,
+		LoadBalancerStrategyWeightAdaptive,
 		LoadBalancerStrategyFailover,
 		LoadBalancerStrategyCircuitBreaker,
 		LoadBalancerStrategyRoundRobin:

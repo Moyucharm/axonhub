@@ -378,7 +378,7 @@ function validateWhenGroupList(value: FilterBuilderGroupListValue, ctx: z.Refine
 
 const associationFormSchema = z.object({
   disableDeveloperSettingsInheritance: z.boolean().default(false),
-  loadBalancerStrategy: z.enum(['default', 'adaptive', 'failover', 'circuit-breaker', 'round-robin']).default('default'),
+  loadBalancerStrategy: z.enum(['default', 'adaptive', 'weight-adaptive', 'failover', 'circuit-breaker', 'round-robin']).default('default'),
   traceStickyMode: z.enum(['default', 'disabled', 'prefer_previous_channel']).default('default'),
   associations: z
     .array(
@@ -1060,6 +1060,9 @@ export function ModelsAssociationDialog() {
                                     <SelectContent>
                                       <SelectItem value='default'>{t('models.fields.routingSystemDefault')}</SelectItem>
                                       <SelectItem value='adaptive'>{t('system.retry.loadBalancerStrategy.options.adaptive')}</SelectItem>
+                                      <SelectItem value='weight-adaptive'>
+                                        {t('system.retry.loadBalancerStrategy.options.weightAdaptive')}
+                                      </SelectItem>
                                       <SelectItem value='failover'>{t('system.retry.loadBalancerStrategy.options.failover')}</SelectItem>
                                       <SelectItem value='circuit-breaker'>{t('system.retry.loadBalancerStrategy.options.circuitBreaker')}</SelectItem>
                                       <SelectItem value='round-robin'>{t('system.retry.loadBalancerStrategy.options.roundRobin')}</SelectItem>

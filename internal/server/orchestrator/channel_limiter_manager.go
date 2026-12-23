@@ -15,9 +15,10 @@ import (
 // Request/token windows and provider cooldown are shared across the protocol
 // handlers that use this manager.
 type ChannelLimiterManager struct {
-	mu             sync.RWMutex
-	entries        map[int]*limiterEntry // key = channel.ID
-	requestTracker *ChannelRequestTracker
+	mu                     sync.RWMutex
+	entries                map[int]*limiterEntry // key = channel.ID
+	requestTracker         *ChannelRequestTracker
+	weightAdaptiveCooldown *WeightAdaptiveCooldownTracker
 }
 
 type limiterEntry struct {
@@ -29,9 +30,19 @@ type limiterEntry struct {
 // NewChannelLimiterManager returns an empty manager.
 func NewChannelLimiterManager() *ChannelLimiterManager {
 	return &ChannelLimiterManager{
-		entries:        make(map[int]*limiterEntry),
-		requestTracker: NewChannelRequestTracker(),
+		entries:                make(map[int]*limiterEntry),
+		requestTracker:         NewChannelRequestTracker(),
+		weightAdaptiveCooldown: NewWeightAdaptiveCooldownTracker(),
 	}
+}
+
+// WeightAdaptiveCooldown returns the shared weight-adaptive cooldown tracker.
+func (m *ChannelLimiterManager) WeightAdaptiveCooldown() *WeightAdaptiveCooldownTracker {
+	if m == nil {
+		return nil
+	}
+
+	return m.weightAdaptiveCooldown
 }
 
 // limiterConfig is the runtime view of ChannelRateLimit, normalized for the
@@ -159,6 +170,10 @@ func (m *ChannelLimiterManager) Forget(channelID int) {
 	m.mu.Lock()
 	delete(m.entries, channelID)
 	m.mu.Unlock()
+
+	if m.weightAdaptiveCooldown != nil {
+		m.weightAdaptiveCooldown.ForgetChannel(channelID)
+	}
 }
 
 // Stats returns the current load for a channel. ok=false means the channel has

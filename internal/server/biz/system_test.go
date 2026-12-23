@@ -1390,6 +1390,7 @@ func TestNormalizeRetryPolicy_LoadBalancerStrategy(t *testing.T) {
 	t.Run("valid strategies are preserved", func(t *testing.T) {
 		for _, strategy := range []string{
 			LoadBalancerStrategyAdaptive,
+			LoadBalancerStrategyWeightAdaptive,
 			LoadBalancerStrategyFailover,
 			LoadBalancerStrategyCircuitBreaker,
 			LoadBalancerStrategyRoundRobin,

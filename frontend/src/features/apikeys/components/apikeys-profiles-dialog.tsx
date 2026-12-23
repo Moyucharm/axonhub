@@ -903,13 +903,15 @@ function ProfileCard({
                 const description =
                   field.value === 'adaptive'
                     ? t('system.retry.loadBalancerStrategy.documentation.adaptive')
-                    : field.value === 'failover'
-                      ? t('system.retry.loadBalancerStrategy.documentation.failover')
-                      : field.value === 'circuit-breaker'
-                        ? t('system.retry.loadBalancerStrategy.documentation.circuit-breaker')
-                        : field.value === 'round-robin'
-                          ? t('system.retry.loadBalancerStrategy.documentation.round-robin')
-                          : t('apikeys.profiles.loadBalancerStrategyDescription');
+                    : field.value === 'weight-adaptive'
+                      ? t('system.retry.loadBalancerStrategy.documentation.weight-adaptive')
+                      : field.value === 'failover'
+                        ? t('system.retry.loadBalancerStrategy.documentation.failover')
+                        : field.value === 'circuit-breaker'
+                          ? t('system.retry.loadBalancerStrategy.documentation.circuit-breaker')
+                          : field.value === 'round-robin'
+                            ? t('system.retry.loadBalancerStrategy.documentation.round-robin')
+                            : t('apikeys.profiles.loadBalancerStrategyDescription');
 
                 return (
                   <FormItem className='space-y-0'>
@@ -934,6 +936,7 @@ function ProfileCard({
                           <SelectContent>
                             <SelectItem value='default'>{t('apikeys.profiles.loadBalancerStrategyPlaceholder')}</SelectItem>
                             <SelectItem value='adaptive'>{t('system.retry.loadBalancerStrategy.options.adaptive')}</SelectItem>
+                            <SelectItem value='weight-adaptive'>{t('system.retry.loadBalancerStrategy.options.weightAdaptive')}</SelectItem>
                             <SelectItem value='failover'>{t('system.retry.loadBalancerStrategy.options.failover')}</SelectItem>
                             <SelectItem value='circuit-breaker'>{t('system.retry.loadBalancerStrategy.options.circuitBreaker')}</SelectItem>
                             <SelectItem value='round-robin'>{t('system.retry.loadBalancerStrategy.options.roundRobin')}</SelectItem>

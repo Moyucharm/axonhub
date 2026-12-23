@@ -62,9 +62,10 @@ type RealtimeService struct {
 	Usage               *biz.UsageLogService
 	Requests            *biz.RequestService
 	System              *biz.SystemService
-	LoadBalancers       map[string]*LoadBalancer
-	QuotaStatusProvider ProviderQuotaStatusProvider
-	modelCircuitBreaker *biz.ModelCircuitBreaker
+	LoadBalancers          map[string]*LoadBalancer
+	QuotaStatusProvider    ProviderQuotaStatusProvider
+	modelCircuitBreaker    *biz.ModelCircuitBreaker
+	weightAdaptiveCooldown *WeightAdaptiveCooldownTracker
 }
 
 type RealtimeServiceParams struct {
@@ -101,8 +102,10 @@ type RealtimeTarget struct {
 	APIKey                  *ent.APIKey
 	Native                  bool
 	Translation             bool
-	CircuitBreakerEnabled   bool
-	CircuitBreakerProbe     bool
+	CircuitBreakerEnabled bool
+	CircuitBreakerProbe   bool
+	WeightAdaptiveEnabled bool
+	WeightAdaptiveProbe   bool
 }
 
 type realtimeCandidateRoute struct {
@@ -157,7 +160,39 @@ func (s *RealtimeService) prepare(ctx context.Context, model string, native, tra
 	if err != nil {
 		return nil, err
 	}
+	buildTarget := func(candidate *ChannelModelsCandidate, route realtimeCandidateRoute, circuitBreakerEnabled, cbProbe, weightAdaptiveEnabled, waProbe bool) *RealtimeTarget {
+		if loadBalancer := s.LoadBalancers[routingPolicy.LoadBalancerStrategy]; loadBalancer != nil {
+			loadBalancer.TrackSelection(candidate)
+		}
+		clientEventsPerSecond := 0
+		if candidate.Channel.Settings != nil && candidate.Channel.Settings.Realtime != nil && candidate.Channel.Settings.Realtime.ClientEventsPerSecond != nil {
+			clientEventsPerSecond = int(*candidate.Channel.Settings.Realtime.ClientEventsPerSecond)
+		}
+		identifier := sha256.Sum256([]byte("axonhub-realtime-v1:" + key.Key + ":" + strconv.Itoa(key.UserID) + ":" + strconv.Itoa(key.ProjectID)))
+		return &RealtimeTarget{
+			HandshakeTimeout:      realtimeHandshakeTimeout(route.endpoint),
+			ClientEventsPerSecond: clientEventsPerSecond,
+			Channel:               candidate.Channel,
+			Model:                 route.entry.ActualModel,
+			ClientModel:           model,
+			RoutingModel:          mapped,
+			URL:                   route.url,
+			Price:                 route.price,
+			APIKey:                key,
+			Native:                native,
+			Translation:           translation,
+			APIFormat:             llm.APIFormat(route.format),
+			SafetyIdentifier:      hex.EncodeToString(identifier[:]),
+			CircuitBreakerEnabled: circuitBreakerEnabled,
+			CircuitBreakerProbe:   cbProbe,
+			WeightAdaptiveEnabled: weightAdaptiveEnabled,
+			WeightAdaptiveProbe:   waProbe,
+		}
+	}
+
 	probeBlocked := false
+	var weightAdaptiveFallbackCandidate *ChannelModelsCandidate
+	var weightAdaptiveFallbackRoute realtimeCandidateRoute
 	for _, candidate := range candidates {
 		for _, route := range routes[candidate] {
 			probe := false
@@ -172,32 +207,24 @@ func (s *RealtimeService) prepare(ctx context.Context, model string, native, tra
 					probe = true
 				}
 			}
-			if loadBalancer := s.LoadBalancers[routingPolicy.LoadBalancerStrategy]; loadBalancer != nil {
-				loadBalancer.TrackSelection(candidate)
+			weightAdaptiveEnabled := routingPolicy.LoadBalancerStrategy == biz.LoadBalancerStrategyWeightAdaptive && s.weightAdaptiveCooldown != nil
+			weightAdaptiveProbe := false
+			if weightAdaptiveEnabled && !candidate.TraceSticky {
+				acquired, skip := s.weightAdaptiveCooldown.TryBeginProbe(candidate.Channel.ID, mapped)
+				if skip {
+					if weightAdaptiveFallbackCandidate == nil {
+						weightAdaptiveFallbackCandidate = candidate
+						weightAdaptiveFallbackRoute = route
+					}
+					break
+				}
+				weightAdaptiveProbe = acquired
 			}
-			clientEventsPerSecond := 0
-			if candidate.Channel.Settings != nil && candidate.Channel.Settings.Realtime != nil && candidate.Channel.Settings.Realtime.ClientEventsPerSecond != nil {
-				clientEventsPerSecond = int(*candidate.Channel.Settings.Realtime.ClientEventsPerSecond)
-			}
-			identifier := sha256.Sum256([]byte("axonhub-realtime-v1:" + key.Key + ":" + strconv.Itoa(key.UserID) + ":" + strconv.Itoa(key.ProjectID)))
-			return &RealtimeTarget{
-				HandshakeTimeout:      realtimeHandshakeTimeout(route.endpoint),
-				ClientEventsPerSecond: clientEventsPerSecond,
-				Channel:               candidate.Channel,
-				Model:                 route.entry.ActualModel,
-				ClientModel:           model,
-				RoutingModel:          mapped,
-				URL:                   route.url,
-				Price:                 route.price,
-				APIKey:                key,
-				Native:                native,
-				Translation:           translation,
-				APIFormat:             llm.APIFormat(route.format),
-				SafetyIdentifier:      hex.EncodeToString(identifier[:]),
-				CircuitBreakerEnabled: circuitBreakerEnabled,
-				CircuitBreakerProbe:   probe,
-			}, nil
+			return buildTarget(candidate, route, circuitBreakerEnabled, probe, weightAdaptiveEnabled, weightAdaptiveProbe), nil
 		}
+	}
+	if weightAdaptiveFallbackCandidate != nil {
+		return buildTarget(weightAdaptiveFallbackCandidate, weightAdaptiveFallbackRoute, false, false, true, false), nil
 	}
 	if probeBlocked {
 		return nil, ErrRealtimeCircuitBreakerOpen
@@ -208,11 +235,17 @@ func (s *RealtimeService) prepare(ctx context.Context, model string, native, tra
 var ErrRealtimeCircuitBreakerOpen = errors.New("all eligible realtime channels are circuit open")
 
 func (s *RealtimeService) ReleaseRealtimeProbe(target *RealtimeTarget) {
-	if s.modelCircuitBreaker == nil || target == nil || !target.CircuitBreakerProbe || target.Channel == nil {
+	if target == nil || target.Channel == nil {
 		return
 	}
-	s.modelCircuitBreaker.EndProbe(target.Channel.ID, target.RoutingModel)
-	target.CircuitBreakerProbe = false
+	if s.modelCircuitBreaker != nil && target.CircuitBreakerProbe {
+		s.modelCircuitBreaker.EndProbe(target.Channel.ID, target.RoutingModel)
+		target.CircuitBreakerProbe = false
+	}
+	if s.weightAdaptiveCooldown != nil && target.WeightAdaptiveProbe {
+		s.weightAdaptiveCooldown.EndProbe(target.Channel.ID, target.RoutingModel)
+		target.WeightAdaptiveProbe = false
+	}
 }
 
 func (s *RealtimeService) RecordRealtimeSuccess(ctx context.Context, target *RealtimeTarget) {
@@ -231,6 +264,10 @@ func (s *RealtimeService) RecordRealtimeSuccessAt(ctx context.Context, target *R
 			perf.FirstTokenTime = &end
 		}
 		s.Channels.RecordRealtimePerformance(ctx, perf)
+	}
+	if s.weightAdaptiveCooldown != nil && target.WeightAdaptiveEnabled {
+		target.WeightAdaptiveProbe = false
+		s.weightAdaptiveCooldown.RecordSuccess(ctx, target.Channel.ID, target.RoutingModel)
 	}
 	if s.modelCircuitBreaker == nil || !target.CircuitBreakerEnabled {
 		return
@@ -251,6 +288,11 @@ func (s *RealtimeService) RecordRealtimeFailureAt(ctx context.Context, target *R
 		perf := newRealtimePerformanceRecord(target, started, nil, 0)
 		perf.MarkFailed(0)
 		s.Channels.RecordRealtimePerformance(ctx, perf)
+	}
+	if s.weightAdaptiveCooldown != nil && target.WeightAdaptiveEnabled {
+		wasProbe := target.WeightAdaptiveProbe
+		target.WeightAdaptiveProbe = false
+		s.weightAdaptiveCooldown.RecordFailure(ctx, target.Channel.ID, target.RoutingModel, wasProbe, 0)
 	}
 	if s.modelCircuitBreaker == nil || !target.CircuitBreakerEnabled {
 		return
@@ -1437,26 +1479,37 @@ func (c *RealtimeConversation) PersistSessionMetadata() {
 func NewRealtimeService(params RealtimeServiceParams) *RealtimeService {
 	var loadBalancers map[string]*LoadBalancer
 	var modelCircuitBreaker *biz.ModelCircuitBreaker
+	var weightAdaptiveCooldown *WeightAdaptiveCooldownTracker
 	if params.System != nil {
 		modelCircuitBreaker = biz.NewModelCircuitBreaker()
-		loadBalancers = newRealtimeLoadBalancers(params.Channels, params.ChannelLimiterManager, modelCircuitBreaker)
+		weightAdaptiveCooldown = params.ChannelLimiterManager.WeightAdaptiveCooldown()
+		if weightAdaptiveCooldown == nil {
+			weightAdaptiveCooldown = NewWeightAdaptiveCooldownTracker()
+		}
+		loadBalancers = newRealtimeLoadBalancers(params.Channels, params.ChannelLimiterManager, modelCircuitBreaker, weightAdaptiveCooldown)
 	}
 	return &RealtimeService{
-		Transport:           params.Transport,
-		Auth:                params.Auth,
-		Selector:            params.Selector,
-		Channels:            params.Channels,
-		Quota:               params.Quota,
-		Usage:               params.Usage,
-		Requests:            params.Requests,
-		System:              params.System,
-		LoadBalancers:       loadBalancers,
-		QuotaStatusProvider: params.QuotaStatusProvider,
-		modelCircuitBreaker: modelCircuitBreaker,
+		Transport:              params.Transport,
+		Auth:                   params.Auth,
+		Selector:               params.Selector,
+		Channels:               params.Channels,
+		Quota:                  params.Quota,
+		Usage:                  params.Usage,
+		Requests:               params.Requests,
+		System:                 params.System,
+		LoadBalancers:          loadBalancers,
+		QuotaStatusProvider:    params.QuotaStatusProvider,
+		modelCircuitBreaker:    modelCircuitBreaker,
+		weightAdaptiveCooldown: weightAdaptiveCooldown,
 	}
 }
 
-func newRealtimeLoadBalancers(channels *biz.ChannelService, limiterManager *ChannelLimiterManager, modelCircuitBreaker *biz.ModelCircuitBreaker) map[string]*LoadBalancer {
+func newRealtimeLoadBalancers(
+	channels *biz.ChannelService,
+	limiterManager *ChannelLimiterManager,
+	modelCircuitBreaker *biz.ModelCircuitBreaker,
+	weightAdaptiveCooldown *WeightAdaptiveCooldownTracker,
+) map[string]*LoadBalancer {
 	selectionTracker := NewChannelRequestTracker()
 	rateLimitStrategy := NewRateLimitAwareStrategy(selectionTracker, limiterManager)
 
@@ -1465,6 +1518,11 @@ func newRealtimeLoadBalancers(channels *biz.ChannelService, limiterManager *Chan
 			NewErrorAwareStrategy(),
 			NewWeightRoundRobinStrategy(),
 			NewLatencyAwareStrategy(),
+			rateLimitStrategy,
+		),
+		biz.LoadBalancerStrategyWeightAdaptive: NewLoadBalancer(nil, channels,
+			NewWeightStrategy(),
+			NewWeightAdaptiveCooldownStrategy(weightAdaptiveCooldown),
 			rateLimitStrategy,
 		),
 		biz.LoadBalancerStrategyFailover: NewLoadBalancer(nil, channels,
