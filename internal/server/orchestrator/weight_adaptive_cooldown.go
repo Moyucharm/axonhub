@@ -8,7 +8,8 @@
 // 遵循的 Rules:
 //   .agents/rules/go-general.md
 // 注意事项:
-//   仅在离开失败渠道或整个请求耗尽重试时提交冷却，单渠道重试成功后不会误冷却。
+//   冷却键按 (channelID, actualModel) 维度追踪，避免同渠道多模型切换时误判为同模型重试。
+//   仅在离开失败渠道/模型或整个请求耗尽重试时提交冷却，同一模型重试成功后不会误冷却。
 //   冷却期内并发老会话失败不会重复叠加退避阶梯，避免短暂抖动被瞬间拉满到最大冷却时长。
 //   流式请求在 OnProcessEnd 才正式将试探租约交接给客户端，预读阶段（preReadLlmStream）或
 //   autoAggregateStream 失败时会把租约交还给中间件，由重试循环统一结算。
@@ -18,6 +19,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -43,6 +45,46 @@ const (
 // request is already running the single-flight probe for an expired cooldown slot
 // and remaining channel-switch budget allows moving to the next candidate.
 var errSkipCandidateByWeightAdaptiveProbe = errors.New("skip candidate: weight-adaptive probe already in progress")
+
+// errSkipModelByWeightAdaptiveProbe wraps errSkipCandidateByWeightAdaptiveProbe so
+// shared local-skip checks treat both identically, while PersistentOutboundTransformer.CanRetry
+// can advance to the next model inside the same candidate without failing the whole channel.
+var errSkipModelByWeightAdaptiveProbe = fmt.Errorf("skip model: %w", errSkipCandidateByWeightAdaptiveProbe)
+
+func weightAdaptiveEntryModelID(entry biz.ChannelModelEntry, fallbackModel string) string {
+	if entry.ActualModel != "" {
+		return entry.ActualModel
+	}
+	if entry.RequestModel != "" {
+		return entry.RequestModel
+	}
+
+	return fallbackModel
+}
+
+func weightAdaptiveCandidatePrimaryModelID(candidate *ChannelModelsCandidate, fallbackModel string) string {
+	if candidate != nil && len(candidate.Models) > 0 {
+		return weightAdaptiveEntryModelID(candidate.Models[0], fallbackModel)
+	}
+
+	return fallbackModel
+}
+
+func weightAdaptiveCurrentModelID(outbound *PersistentOutboundTransformer) string {
+	if outbound == nil || outbound.state == nil {
+		return ""
+	}
+	if outbound.state.CurrentCandidate != nil &&
+		outbound.state.CurrentModelIndex >= 0 &&
+		outbound.state.CurrentModelIndex < len(outbound.state.CurrentCandidate.Models) {
+		return weightAdaptiveEntryModelID(
+			outbound.state.CurrentCandidate.Models[outbound.state.CurrentModelIndex],
+			outbound.GetRequestedModel(),
+		)
+	}
+
+	return outbound.GetRequestedModel()
+}
 
 // WeightAdaptiveCooldownState is a point-in-time snapshot for one (channel, model) pair.
 type WeightAdaptiveCooldownState struct {
@@ -364,8 +406,9 @@ func withWeightAdaptiveCooldown(
 	tracker *WeightAdaptiveCooldownTracker,
 ) pipeline.Middleware {
 	return &weightAdaptiveCooldownMiddleware{
-		outbound: outbound,
-		tracker:  tracker,
+		outbound:           outbound,
+		tracker:            tracker,
+		lastCandidateIndex: -1,
 	}
 }
 
@@ -383,8 +426,11 @@ type weightAdaptiveCooldownMiddleware struct {
 	outbound *PersistentOutboundTransformer
 	tracker  *WeightAdaptiveCooldownTracker
 
-	pending      weightAdaptivePendingAttempt
-	activeStream *weightAdaptiveStream
+	pending               weightAdaptivePendingAttempt
+	activeStream          *weightAdaptiveStream
+	lastCandidateIndex    int
+	sameCandidateRetries  int
+	candidateStartAttempt int
 }
 
 func (m *weightAdaptiveCooldownMiddleware) Name() string {
@@ -411,6 +457,35 @@ func (m *weightAdaptiveCooldownMiddleware) canSwitchChannel() bool {
 	return m.outbound.state.CurrentCandidateIndex < retryPolicy.MaxChannelRetries
 }
 
+func (m *weightAdaptiveCooldownMiddleware) canSwitchModel() bool {
+	if m.outbound == nil || m.outbound.state == nil || m.outbound.state.CurrentCandidate == nil {
+		return false
+	}
+	if m.outbound.state.CurrentModelIndex+1 >= len(m.outbound.state.CurrentCandidate.Models) {
+		return false
+	}
+
+	retryPolicy := m.outbound.state.settings().RetryPolicy
+	if !retryPolicy.Enabled {
+		return false
+	}
+
+	limit := m.outbound.SameChannelRetryLimit(retryPolicy.MaxSingleChannelRetries)
+	if limit <= 0 {
+		return false
+	}
+
+	retriesUsed := m.sameCandidateRetries
+	if attemptDelta := m.outbound.state.OutboundAttempt - m.candidateStartAttempt; attemptDelta > retriesUsed {
+		retriesUsed = attemptDelta
+	}
+	if m.outbound.state.CurrentModelIndex > retriesUsed {
+		retriesUsed = m.outbound.state.CurrentModelIndex
+	}
+
+	return retriesUsed < limit
+}
+
 func (m *weightAdaptiveCooldownMiddleware) emptyResponseDetectionEnabled() bool {
 	if m.outbound == nil || m.outbound.state == nil {
 		return false
@@ -419,6 +494,16 @@ func (m *weightAdaptiveCooldownMiddleware) emptyResponseDetectionEnabled() bool 
 	retryPolicy := m.outbound.state.settings().RetryPolicy
 
 	return retryPolicy.Enabled && retryPolicy.EmptyResponseDetection
+}
+
+func hasStatefulResponsesContinuation(state *PersistenceState) bool {
+	if state == nil || state.ResponsesContinuation == nil {
+		return false
+	}
+
+	c := state.ResponsesContinuation
+
+	return c.previous != "" && !c.complete
 }
 
 func (m *weightAdaptiveCooldownMiddleware) reclaimActiveStream() {
@@ -494,7 +579,7 @@ func (m *weightAdaptiveCooldownMiddleware) commitSuccess(ctx context.Context) {
 	}
 
 	channel := m.outbound.GetCurrentChannel()
-	modelID := m.outbound.GetRequestedModel()
+	modelID := weightAdaptiveCurrentModelID(m.outbound)
 	if channel != nil && modelID != "" {
 		m.tracker.RecordSuccess(ctx, channel.ID, modelID)
 	}
@@ -510,36 +595,57 @@ func (m *weightAdaptiveCooldownMiddleware) OnOutboundRawRequest(
 
 	m.reclaimActiveStream()
 
+	candidateIndex := m.outbound.state.CurrentCandidateIndex
+	if m.lastCandidateIndex != candidateIndex {
+		m.lastCandidateIndex = candidateIndex
+		m.sameCandidateRetries = 0
+		m.candidateStartAttempt = m.outbound.state.OutboundAttempt
+	} else {
+		m.sameCandidateRetries++
+	}
+
 	channel := m.outbound.GetCurrentChannel()
-	modelID := m.outbound.GetRequestedModel()
+	modelID := weightAdaptiveCurrentModelID(m.outbound)
 	if channel == nil || modelID == "" {
 		return request, nil
 	}
 
-	// Same-channel retry: keep existing pending error/probe state until this
-	// channel either succeeds or is left behind by NextChannel / OnProcessEnd.
+	// Same-(channel, actualModel) retry: keep existing pending error/probe state until
+	// this model either succeeds or is left behind by model switch / NextChannel / OnProcessEnd.
 	if m.pending.channelID == channel.ID && m.pending.modelID == modelID {
 		return request, nil
 	}
 
-	// Leaving a previous channel (NextChannel happened): commit its cooldown now.
+	// Leaving a previous (channel, model) pair (model switch or NextChannel happened):
+	// commit its cooldown now before starting the next target.
 	if m.pending.channelID != 0 {
 		m.commitPendingFailure(ctx)
 	}
 
 	wasProbe := false
-	isSticky := m.outbound.state.CurrentCandidate != nil && m.outbound.state.CurrentCandidate.TraceSticky
-	// Sticky sessions preserve existing affinity without claiming or skipping on
-	// single-flight recovery probes; only non-sticky sessions participate in probing.
-	if !isSticky {
+	preserveOriginAffinity := (m.outbound.state.CurrentCandidate != nil && m.outbound.state.CurrentCandidate.TraceSticky) ||
+		hasStatefulResponsesContinuation(m.outbound.state)
+	// Sticky sessions and stateful Responses API continuations preserve existing
+	// origin affinity without claiming or skipping on single-flight recovery probes.
+	if !preserveOriginAffinity {
 		acquired, skip := m.tracker.TryBeginProbe(channel.ID, modelID)
-		if skip && m.canSwitchChannel() {
-			log.Debug(ctx, "skipping candidate by weight-adaptive probe lock: another probe in progress",
-				log.Int("channel_id", channel.ID),
-				log.String("model_id", modelID),
-			)
+		if skip {
+			if m.canSwitchModel() {
+				log.Debug(ctx, "skipping model by weight-adaptive probe lock: another probe in progress",
+					log.Int("channel_id", channel.ID),
+					log.String("model_id", modelID),
+				)
 
-			return nil, errSkipCandidateByWeightAdaptiveProbe
+				return nil, errSkipModelByWeightAdaptiveProbe
+			}
+			if m.canSwitchChannel() {
+				log.Debug(ctx, "skipping candidate by weight-adaptive probe lock: another probe in progress",
+					log.Int("channel_id", channel.ID),
+					log.String("model_id", modelID),
+				)
+
+				return nil, errSkipCandidateByWeightAdaptiveProbe
+			}
 		}
 		wasProbe = acquired
 	}
@@ -611,12 +717,24 @@ func (m *weightAdaptiveCooldownMiddleware) OnOutboundRawError(ctx context.Contex
 		return
 	}
 
+	m.reclaimActiveStream()
+
+	// If PrepareForRetry/NextChannel already moved to a new (channel, model) target
+	// and an earlier OnOutboundRawRequest middleware failed before our OnOutboundRawRequest
+	// ran, settle the previous target first so its probe lease or error state is not
+	// overwritten or prematurely released by the new target's error.
+	if m.pending.channelID != 0 {
+		curChannel := m.outbound.GetCurrentChannel()
+		curModelID := weightAdaptiveCurrentModelID(m.outbound)
+		if curChannel != nil && (curChannel.ID != m.pending.channelID || (curModelID != "" && curModelID != m.pending.modelID)) {
+			m.commitPendingFailure(ctx)
+		}
+	}
+
 	if isLocalAdmissionError(err) || errors.Is(err, errSkipCandidateByWeightAdaptiveProbe) {
 		m.releaseProbeLease()
 		return
 	}
-
-	m.reclaimActiveStream()
 
 	if errors.Is(err, context.Canceled) {
 		m.releaseProbeLease()
@@ -626,7 +744,7 @@ func (m *weightAdaptiveCooldownMiddleware) OnOutboundRawError(ctx context.Contex
 
 	if m.pending.channelID == 0 {
 		channel := m.outbound.GetCurrentChannel()
-		modelID := m.outbound.GetRequestedModel()
+		modelID := weightAdaptiveCurrentModelID(m.outbound)
 		if channel == nil || modelID == "" {
 			return
 		}
@@ -659,7 +777,7 @@ func (m *weightAdaptiveCooldownMiddleware) OnOutboundLlmStream(
 		if channel := m.outbound.GetCurrentChannel(); channel != nil {
 			channelID = channel.ID
 		}
-		modelID = m.outbound.GetRequestedModel()
+		modelID = weightAdaptiveCurrentModelID(m.outbound)
 	}
 
 	ws := &weightAdaptiveStream{

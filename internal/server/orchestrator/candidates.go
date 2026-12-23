@@ -806,16 +806,26 @@ func (s *LoadBalancedSelector) selectCandidates(ctx context.Context, req *llm.Re
 		quotaFallback = quotaFallbackCandidates(lastResort, quotaFallbackLimit(retryPolicy))
 	}
 
+	if len(quotaFallback) > 0 {
+		if wa := loadBalancer.weightAdaptiveStrategy(); wa != nil {
+			quotaFallback = wa.ReorderCandidatesModels(quotaFallback, req.Model)
+		}
+	}
+
 	// Prefer the parent only after quota admission, before load balancing trims
 	// the candidate list to fit the retry budget.
+	waStrategy := loadBalancer.weightAdaptiveStrategy()
 	pinned, remaining := extractStickyCandidate(candidates, guardianReviewParentChannelID(ctx))
 	if pinned == nil && stickyOK {
-		pinned, remaining = s.pinStickyCandidate(candidates, stickyID)
+		pinned, remaining = s.pinStickyCandidate(candidates, stickyID, waStrategy != nil)
 		if pinned != nil {
 			pinned.TraceSticky = true
 		}
 	}
 	if pinned != nil {
+		if waStrategy != nil {
+			pinned = waStrategy.ReorderCandidateModels(pinned, req.Model)
+		}
 		fallbackCount := max(requiredCount-1, 0)
 		fallbackCandidates := s.sortCandidates(ctx, loadBalancer, remaining, req, fallbackCount, requiredCount, false)
 		result := make([]*ChannelModelsCandidate, 0, 1+len(fallbackCandidates)+len(quotaFallback))
@@ -917,8 +927,9 @@ func (s *LoadBalancedSelector) resolveStickyChannelID(
 func (s *LoadBalancedSelector) pinStickyCandidate(
 	candidates []*ChannelModelsCandidate,
 	channelID int,
+	mergeCrossPriorityModels bool,
 ) (*ChannelModelsCandidate, []*ChannelModelsCandidate) {
-	return extractStickyCandidate(candidates, channelID)
+	return extractStickyCandidateWithOptions(candidates, channelID, mergeCrossPriorityModels)
 }
 
 // extractStickyCandidate returns the highest-priority candidate for channelID
@@ -929,11 +940,23 @@ func extractStickyCandidate(
 	candidates []*ChannelModelsCandidate,
 	channelID int,
 ) (*ChannelModelsCandidate, []*ChannelModelsCandidate) {
+	return extractStickyCandidateWithOptions(candidates, channelID, false)
+}
+
+// extractStickyCandidateWithOptions optionally merges distinct actual models
+// from lower-priority entries of the same channel into the pinned candidate
+// (used only by weight-adaptive TraceSticky routing so cooling primary models
+// can reorder cleanly behind healthy backup models on the same channel).
+func extractStickyCandidateWithOptions(
+	candidates []*ChannelModelsCandidate,
+	channelID int,
+	mergeCrossPriorityModels bool,
+) (*ChannelModelsCandidate, []*ChannelModelsCandidate) {
 	if channelID == 0 {
 		return nil, candidates
 	}
 
-	var stickyCandidate *ChannelModelsCandidate
+	var matched []*ChannelModelsCandidate
 	remainingCandidates := make([]*ChannelModelsCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		if candidate == nil || candidate.Channel == nil || candidate.Channel.ID != channelID {
@@ -941,16 +964,83 @@ func extractStickyCandidate(
 			continue
 		}
 
-		if stickyCandidate == nil || candidate.Priority < stickyCandidate.Priority {
-			stickyCandidate = candidate
-		}
+		matched = append(matched, candidate)
 	}
 
-	if stickyCandidate == nil {
+	if len(matched) == 0 {
 		return nil, candidates
 	}
 
-	stickyClone := *stickyCandidate
+	if len(matched) == 1 {
+		stickyClone := *matched[0]
+		return &stickyClone, remainingCandidates
+	}
+
+	slices.SortStableFunc(matched, func(a, b *ChannelModelsCandidate) int {
+		if a.Priority < b.Priority {
+			return -1
+		}
+		if a.Priority > b.Priority {
+			return 1
+		}
+
+		return 0
+	})
+
+	stickyClone := *matched[0]
+	if !mergeCrossPriorityModels {
+		return &stickyClone, remainingCandidates
+	}
+
+	mergedModels := make([]biz.ChannelModelEntry, 0, len(stickyClone.Models))
+	mergedFormats := make([]string, 0, len(stickyClone.Models))
+	seenActualModels := make(map[string]struct{}, len(stickyClone.Models))
+	allFormatsPresent := true
+	addedFromOtherCandidate := false
+
+	appendCandidateModels := func(candidate *ChannelModelsCandidate, isPrimary bool) {
+		for i, entry := range candidate.Models {
+			dedupKey := entry.ActualModel
+			if dedupKey == "" {
+				dedupKey = entry.RequestModel
+			}
+			if dedupKey != "" {
+				if _, exists := seenActualModels[dedupKey]; exists {
+					continue
+				}
+				seenActualModels[dedupKey] = struct{}{}
+			}
+
+			format := candidate.APIFormat
+			if i < len(candidate.modelAPIFormats) {
+				format = candidate.modelAPIFormats[i]
+			}
+			if format == "" {
+				allFormatsPresent = false
+			}
+
+			mergedModels = append(mergedModels, entry)
+			mergedFormats = append(mergedFormats, format)
+			if !isPrimary {
+				addedFromOtherCandidate = true
+			}
+		}
+	}
+
+	appendCandidateModels(matched[0], true)
+	for _, candidate := range matched[1:] {
+		appendCandidateModels(candidate, false)
+	}
+
+	if addedFromOtherCandidate {
+		stickyClone.Models = mergedModels
+		if allFormatsPresent && len(mergedFormats) == len(mergedModels) {
+			stickyClone.modelAPIFormats = mergedFormats
+			stickyClone.APIFormat = mergedFormats[0]
+		} else {
+			stickyClone.modelAPIFormats = nil
+		}
+	}
 
 	return &stickyClone, remainingCandidates
 }
@@ -968,6 +1058,10 @@ func (s *LoadBalancedSelector) sortCandidates(
 ) []*ChannelModelsCandidate {
 	if requiredCount <= 0 {
 		return nil
+	}
+
+	if wa := loadBalancer.weightAdaptiveStrategy(); wa != nil {
+		return s.sortWeightAdaptiveCandidates(ctx, loadBalancer, wa, candidates, req, requiredCount, trackSelection)
 	}
 
 	if len(candidates) <= 1 {
@@ -1022,6 +1116,162 @@ func (s *LoadBalancedSelector) sortCandidates(
 	// Priority groups are sorted independently, but only the first candidate in
 	// the final result is selected for the initial attempt. Track it once after
 	// assembling the result so fallback groups are not counted prematurely.
+	if trackSelection && loadBalancer != nil && len(result) > 0 {
+		loadBalancer.TrackSelection(result[0])
+	}
+
+	if log.DebugEnabled(ctx) {
+		log.Debug(ctx, "Load balanced candidates for model",
+			log.String("model", req.Model),
+			log.Int("total_candidates", len(candidates)),
+			log.Int("sorted_candidates", len(result)),
+			log.Int("required_count", requiredCount))
+	}
+
+	return result
+}
+
+// sortWeightAdaptiveCandidates keeps association priority ordering while
+// ensuring cooling candidates yield to healthy/probe-ready candidates across
+// priority groups and reordering models inside every candidate by actual-model health.
+func (s *LoadBalancedSelector) sortWeightAdaptiveCandidates(
+	ctx context.Context,
+	loadBalancer *LoadBalancer,
+	wa *WeightAdaptiveCooldownStrategy,
+	candidates []*ChannelModelsCandidate,
+	req *llm.Request,
+	requiredCount int,
+	trackSelection bool,
+) []*ChannelModelsCandidate {
+	if len(candidates) == 0 {
+		return candidates
+	}
+
+	if len(candidates) == 1 {
+		reordered := wa.ReorderCandidatesModels(candidates, req.Model)
+		if trackSelection && loadBalancer != nil {
+			loadBalancer.TrackSelection(reordered[0])
+		}
+
+		return reordered
+	}
+
+	priorityGroups := make(map[int][]*ChannelModelsCandidate)
+	for _, c := range candidates {
+		priorityGroups[c.Priority] = append(priorityGroups[c.Priority], c)
+	}
+
+	priorities := lo.Keys(priorityGroups)
+	slices.Sort(priorities)
+
+	useStream := req.Stream != nil && *req.Stream
+
+	var result []*ChannelModelsCandidate
+	if len(priorities) == 1 {
+		result = loadBalancer.SortWithoutTracking(ctx, priorityGroups[priorities[0]], req.Model, useStream, requiredCount)
+	} else {
+		scored := loadBalancer.scoreWeightAdaptiveCandidates(ctx, wa, candidates, req.Model, useStream)
+		healthyLayer := make([]weightAdaptiveScoredCandidate, 0, len(scored))
+		coolingLayer := make([]weightAdaptiveScoredCandidate, 0)
+		hardUnavailableLayer := make([]weightAdaptiveScoredCandidate, 0)
+
+		for _, item := range scored {
+			if item.hardUnavailable {
+				hardUnavailableLayer = append(hardUnavailableLayer, item)
+				continue
+			}
+
+			if !item.coolingState.Cooling || item.coolingState.ProbeEligible {
+				healthyLayer = append(healthyLayer, item)
+				continue
+			}
+
+			coolingLayer = append(coolingLayer, item)
+		}
+
+		compareByCompositeScore := func(a, b weightAdaptiveScoredCandidate) int {
+			if a.totalScore > b.totalScore {
+				return -1
+			}
+			if a.totalScore < b.totalScore {
+				return 1
+			}
+			if loadBalancer.weightTieBreaker && a.candidate != nil && b.candidate != nil &&
+				a.candidate.Channel != nil && b.candidate.Channel != nil {
+				if a.candidate.Channel.OrderingWeight > b.candidate.Channel.OrderingWeight {
+					return -1
+				}
+				if a.candidate.Channel.OrderingWeight < b.candidate.Channel.OrderingWeight {
+					return 1
+				}
+			}
+
+			return 0
+		}
+
+		comparePriorityFirst := func(a, b weightAdaptiveScoredCandidate) int {
+			if a.priority != b.priority {
+				if a.priority < b.priority {
+					return -1
+				}
+				return 1
+			}
+			if cmp := compareByCompositeScore(a, b); cmp != 0 {
+				return cmp
+			}
+			if a.originalIndex < b.originalIndex {
+				return -1
+			}
+			if a.originalIndex > b.originalIndex {
+				return 1
+			}
+
+			return 0
+		}
+
+		// Healthy/probe-ready and hard-unavailable layers honor association priority
+		// first and full composite score within each priority group.
+		slices.SortStableFunc(healthyLayer, comparePriorityFirst)
+		slices.SortStableFunc(hardUnavailableLayer, comparePriorityFirst)
+
+		// When every candidate is cooling across priorities, order by full composite
+		// score (matching single-priority LoadBalancer.Sort) and fall back to
+		// association priority and input order on ties.
+		slices.SortStableFunc(coolingLayer, func(a, b weightAdaptiveScoredCandidate) int {
+			if cmp := compareByCompositeScore(a, b); cmp != 0 {
+				return cmp
+			}
+			if a.priority != b.priority {
+				if a.priority < b.priority {
+					return -1
+				}
+				return 1
+			}
+			if a.originalIndex < b.originalIndex {
+				return -1
+			}
+			if a.originalIndex > b.originalIndex {
+				return 1
+			}
+
+			return 0
+		})
+
+		result = make([]*ChannelModelsCandidate, 0, min(requiredCount, len(scored)))
+		appendLayer := func(items []weightAdaptiveScoredCandidate) {
+			for _, item := range items {
+				if len(result) >= requiredCount {
+					return
+				}
+				result = append(result, item.candidate)
+			}
+		}
+
+		appendLayer(healthyLayer)
+		appendLayer(coolingLayer)
+		appendLayer(hardUnavailableLayer)
+	}
+
 	if trackSelection && loadBalancer != nil && len(result) > 0 {
 		loadBalancer.TrackSelection(result[0])
 	}

@@ -109,11 +109,12 @@ type RealtimeTarget struct {
 }
 
 type realtimeCandidateRoute struct {
-	entry    biz.ChannelModelEntry
-	format   string
-	url      string
-	price    *biz.RealtimePriceSnapshot
-	endpoint objects.ChannelEndpoint
+	modelIndex int
+	entry      biz.ChannelModelEntry
+	format     string
+	url        string
+	price      *biz.RealtimePriceSnapshot
+	endpoint   objects.ChannelEndpoint
 }
 
 // Prepare deliberately completes authorization and model mapping before dialing or upgrading.
@@ -151,12 +152,16 @@ func (s *RealtimeService) prepare(ctx context.Context, model string, native, tra
 	}
 	mapped := NewModelMapper().MapModel(ctx, key, model)
 	routes := make(map[*ChannelModelsCandidate][]realtimeCandidateRoute)
-	eligible := func(candidate *ChannelModelsCandidate) bool {
+	filter := func(candidate *ChannelModelsCandidate) (*ChannelModelsCandidate, bool) {
 		candidateRoutes := s.realtimeCandidateRoutes(ctx, candidate, native, translation)
-		routes[candidate] = candidateRoutes
-		return len(candidateRoutes) > 0
+		if len(candidateRoutes) == 0 {
+			return nil, false
+		}
+		pruned := pruneRealtimeCandidateModels(candidate, candidateRoutes)
+		routes[pruned] = candidateRoutes
+		return pruned, true
 	}
-	candidates, routingPolicy, err := s.selectCandidates(ctx, key, mapped, eligible)
+	candidates, routingPolicy, err := s.selectCandidatesFiltered(ctx, key, mapped, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +199,13 @@ func (s *RealtimeService) prepare(ctx context.Context, model string, native, tra
 	var weightAdaptiveFallbackCandidate *ChannelModelsCandidate
 	var weightAdaptiveFallbackRoute realtimeCandidateRoute
 	for _, candidate := range candidates {
-		for _, route := range routes[candidate] {
+		candidateRoutes, ok := routes[candidate]
+		if !ok {
+			// LoadBalancedSelector may clone a candidate when reordering its Models
+			// (e.g. weight-adaptive health ordering); resolve routes in the new order.
+			candidateRoutes = s.realtimeCandidateRoutes(ctx, candidate, native, translation)
+		}
+		for _, route := range candidateRoutes {
 			probe := false
 			circuitBreakerEnabled := routingPolicy.LoadBalancerStrategy == biz.LoadBalancerStrategyCircuitBreaker && s.modelCircuitBreaker != nil
 			if circuitBreakerEnabled {
@@ -210,13 +221,14 @@ func (s *RealtimeService) prepare(ctx context.Context, model string, native, tra
 			weightAdaptiveEnabled := routingPolicy.LoadBalancerStrategy == biz.LoadBalancerStrategyWeightAdaptive && s.weightAdaptiveCooldown != nil
 			weightAdaptiveProbe := false
 			if weightAdaptiveEnabled && !candidate.TraceSticky {
-				acquired, skip := s.weightAdaptiveCooldown.TryBeginProbe(candidate.Channel.ID, mapped)
+				waModelID := weightAdaptiveEntryModelID(route.entry, mapped)
+				acquired, skip := s.weightAdaptiveCooldown.TryBeginProbe(candidate.Channel.ID, waModelID)
 				if skip {
 					if weightAdaptiveFallbackCandidate == nil {
 						weightAdaptiveFallbackCandidate = candidate
 						weightAdaptiveFallbackRoute = route
 					}
-					break
+					continue
 				}
 				weightAdaptiveProbe = acquired
 			}
@@ -234,6 +246,17 @@ func (s *RealtimeService) prepare(ctx context.Context, model string, native, tra
 
 var ErrRealtimeCircuitBreakerOpen = errors.New("all eligible realtime channels are circuit open")
 
+func realtimeWeightAdaptiveModelID(target *RealtimeTarget) string {
+	if target == nil {
+		return ""
+	}
+	if target.Model != "" {
+		return target.Model
+	}
+
+	return target.RoutingModel
+}
+
 func (s *RealtimeService) ReleaseRealtimeProbe(target *RealtimeTarget) {
 	if target == nil || target.Channel == nil {
 		return
@@ -243,7 +266,7 @@ func (s *RealtimeService) ReleaseRealtimeProbe(target *RealtimeTarget) {
 		target.CircuitBreakerProbe = false
 	}
 	if s.weightAdaptiveCooldown != nil && target.WeightAdaptiveProbe {
-		s.weightAdaptiveCooldown.EndProbe(target.Channel.ID, target.RoutingModel)
+		s.weightAdaptiveCooldown.EndProbe(target.Channel.ID, realtimeWeightAdaptiveModelID(target))
 		target.WeightAdaptiveProbe = false
 	}
 }
@@ -267,7 +290,7 @@ func (s *RealtimeService) RecordRealtimeSuccessAt(ctx context.Context, target *R
 	}
 	if s.weightAdaptiveCooldown != nil && target.WeightAdaptiveEnabled {
 		target.WeightAdaptiveProbe = false
-		s.weightAdaptiveCooldown.RecordSuccess(ctx, target.Channel.ID, target.RoutingModel)
+		s.weightAdaptiveCooldown.RecordSuccess(ctx, target.Channel.ID, realtimeWeightAdaptiveModelID(target))
 	}
 	if s.modelCircuitBreaker == nil || !target.CircuitBreakerEnabled {
 		return
@@ -292,7 +315,7 @@ func (s *RealtimeService) RecordRealtimeFailureAt(ctx context.Context, target *R
 	if s.weightAdaptiveCooldown != nil && target.WeightAdaptiveEnabled {
 		wasProbe := target.WeightAdaptiveProbe
 		target.WeightAdaptiveProbe = false
-		s.weightAdaptiveCooldown.RecordFailure(ctx, target.Channel.ID, target.RoutingModel, wasProbe, 0)
+		s.weightAdaptiveCooldown.RecordFailure(ctx, target.Channel.ID, realtimeWeightAdaptiveModelID(target), wasProbe, 0)
 	}
 	if s.modelCircuitBreaker == nil || !target.CircuitBreakerEnabled {
 		return
@@ -382,10 +405,78 @@ func (s *RealtimeService) realtimeCandidateRoutes(ctx context.Context, candidate
 				}
 				price.RequireOpenAIImageCacheRates = true
 			}
-			routes = append(routes, realtimeCandidateRoute{entry: entry, format: format, url: url, price: price, endpoint: endpoint})
+			routes = append(routes, realtimeCandidateRoute{
+				modelIndex: i,
+				entry:      entry,
+				format:     format,
+				url:        url,
+				price:      price,
+				endpoint:   endpoint,
+			})
 		}
 	}
 	return routes
+}
+
+// pruneRealtimeCandidateModels returns a shallow copy of candidate containing
+// only the models that produced at least one valid realtime route so load
+// balancers (e.g. weight-adaptive) never score or reorder ineligible models.
+func pruneRealtimeCandidateModels(
+	candidate *ChannelModelsCandidate,
+	routes []realtimeCandidateRoute,
+) *ChannelModelsCandidate {
+	if candidate == nil || len(candidate.Models) == 0 || len(routes) == 0 {
+		return candidate
+	}
+
+	validIndices := make(map[int]string, len(routes))
+	for _, route := range routes {
+		if route.modelIndex < 0 || route.modelIndex >= len(candidate.Models) {
+			continue
+		}
+		if _, exists := validIndices[route.modelIndex]; !exists {
+			validIndices[route.modelIndex] = route.format
+		}
+	}
+	if len(validIndices) == len(candidate.Models) {
+		return candidate
+	}
+
+	prunedModels := make([]biz.ChannelModelEntry, 0, len(validIndices))
+	prunedFormats := make([]string, 0, len(validIndices))
+	allFormatsPresent := true
+	for i, entry := range candidate.Models {
+		format, ok := validIndices[i]
+		if !ok {
+			continue
+		}
+		if format == "" {
+			if i < len(candidate.modelAPIFormats) {
+				format = candidate.modelAPIFormats[i]
+			} else {
+				format = candidate.APIFormat
+			}
+		}
+		if format == "" {
+			allFormatsPresent = false
+		}
+		prunedModels = append(prunedModels, entry)
+		prunedFormats = append(prunedFormats, format)
+	}
+	if len(prunedModels) == 0 {
+		return candidate
+	}
+
+	cloned := *candidate
+	cloned.Models = prunedModels
+	if allFormatsPresent {
+		cloned.modelAPIFormats = prunedFormats
+		cloned.APIFormat = prunedFormats[0]
+	} else {
+		cloned.modelAPIFormats = nil
+	}
+
+	return &cloned
 }
 
 func realtimeHandshakeTimeout(endpoint objects.ChannelEndpoint) time.Duration {
@@ -396,8 +487,8 @@ func realtimeHandshakeTimeout(endpoint objects.ChannelEndpoint) time.Duration {
 }
 
 type realtimeCandidateEligibilitySelector struct {
-	wrapped  CandidateSelector
-	eligible func(*ChannelModelsCandidate) bool
+	wrapped CandidateSelector
+	filter  func(*ChannelModelsCandidate) (*ChannelModelsCandidate, bool)
 }
 
 func (s realtimeCandidateEligibilitySelector) Select(ctx context.Context, req *llm.Request) ([]*ChannelModelsCandidate, error) {
@@ -407,14 +498,32 @@ func (s realtimeCandidateEligibilitySelector) Select(ctx context.Context, req *l
 	}
 	filtered := make([]*ChannelModelsCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
-		if s.eligible(candidate) {
-			filtered = append(filtered, candidate)
+		if updated, ok := s.filter(candidate); ok && updated != nil {
+			filtered = append(filtered, updated)
 		}
 	}
 	return filtered, nil
 }
 
 func (s *RealtimeService) selectCandidates(ctx context.Context, key *ent.APIKey, model string, eligible func(*ChannelModelsCandidate) bool) ([]*ChannelModelsCandidate, EffectiveRoutingPolicy, error) {
+	var filter func(*ChannelModelsCandidate) (*ChannelModelsCandidate, bool)
+	if eligible != nil {
+		filter = func(candidate *ChannelModelsCandidate) (*ChannelModelsCandidate, bool) {
+			if eligible(candidate) {
+				return candidate, true
+			}
+			return nil, false
+		}
+	}
+	return s.selectCandidatesFiltered(ctx, key, model, filter)
+}
+
+func (s *RealtimeService) selectCandidatesFiltered(
+	ctx context.Context,
+	key *ent.APIKey,
+	model string,
+	filter func(*ChannelModelsCandidate) (*ChannelModelsCandidate, bool),
+) ([]*ChannelModelsCandidate, EffectiveRoutingPolicy, error) {
 	selector := s.Selector
 	profile := key.GetActiveProfile()
 	if project := key.Edges.Project; project != nil {
@@ -436,8 +545,8 @@ func (s *RealtimeService) selectCandidates(ctx context.Context, key *ent.APIKey,
 		}
 	}
 	selector = WithStreamPolicySelector(selector)
-	if eligible != nil {
-		selector = realtimeCandidateEligibilitySelector{wrapped: selector, eligible: eligible}
+	if filter != nil {
+		selector = realtimeCandidateEligibilitySelector{wrapped: selector, filter: filter}
 	}
 	if s.System != nil && len(s.LoadBalancers) > 0 {
 		retryPolicy := s.System.RetryPolicyOrDefault(ctx)

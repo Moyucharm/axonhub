@@ -577,6 +577,12 @@ type PersistentOutboundTransformer struct {
 
 	// Pin the original budget before a refresh can remove attempted keys.
 	keyPoolRetryLimit *int
+	// skipKeyPoolExclusionForProbe avoids excluding an unsent pool key when a
+	// local weight-adaptive probe skip advances to the next model in the same candidate.
+	skipKeyPoolExclusionForProbe bool
+	// probeModelSkips counts local weight-adaptive probe model skips on the
+	// current candidate so they do not consume real upstream same-channel or key-pool retry budget.
+	probeModelSkips int
 
 	// codexSimTurnID and codexSimTurnAtMs cache the per-request turn identity so
 	// all failover attempts of the same request share the same turn metadata.
@@ -1017,6 +1023,8 @@ func (p *PersistentOutboundTransformer) NextChannel(ctx context.Context) error {
 	p.state.CurrentCandidateIndex++
 	p.keyPoolRetries = 0
 	p.keyPoolRetryLimit = nil
+	p.skipKeyPoolExclusionForProbe = false
+	p.probeModelSkips = 0
 	contexts.ResetChannelAPIKeySelection(ctx)
 
 	p.state.CurrentModelIndex = 0
@@ -1057,7 +1065,18 @@ func (p *PersistentOutboundTransformer) NextChannel(ctx context.Context) error {
 // It implements the pipeline.ChannelRetryable interface, it just check the error is retryable, the
 // pipeline will ensure the maxSameChannelRetries is not exceeded.
 func (p *PersistentOutboundTransformer) CanRetry(err error) bool {
+	p.skipKeyPoolExclusionForProbe = false
+
 	if p.state.CurrentCandidate == nil {
+		return false
+	}
+
+	if errors.Is(err, errSkipModelByWeightAdaptiveProbe) {
+		if p.state.CurrentModelIndex+1 < len(p.state.CurrentCandidate.Models) {
+			p.skipKeyPoolExclusionForProbe = true
+			return true
+		}
+
 		return false
 	}
 
@@ -1155,13 +1174,16 @@ func (p *PersistentOutboundTransformer) PrepareForRetry(ctx context.Context) err
 		lifecycleOwner.closeAttempt()
 	}
 
-	poolRetry := p.state.CurrentCandidate.Channel.Credentials.IsAPIKeyPool() || p.keyPoolRetryLimit != nil
+	skipKeyPoolExclusion := p.skipKeyPoolExclusionForProbe
+	p.skipKeyPoolExclusionForProbe = false
+
+	poolRetry := !skipKeyPoolExclusion && (p.state.CurrentCandidate.Channel.Credentials.IsAPIKeyPool() || p.keyPoolRetryLimit != nil)
 	if poolRetry {
 		if p.keyPoolRetryLimit == nil {
-			limit := p.SameChannelRetryLimit(p.state.settings().RetryPolicy.MaxSingleChannelRetries)
+			limit := p.baseSameChannelRetryLimit(p.state.settings().RetryPolicy.MaxSingleChannelRetries)
 			p.keyPoolRetryLimit = &limit
 		}
-		if p.keyPoolRetries >= p.SameChannelRetryLimit(p.state.settings().RetryPolicy.MaxSingleChannelRetries) {
+		if p.keyPoolRetries >= p.baseSameChannelRetryLimit(p.state.settings().RetryPolicy.MaxSingleChannelRetries) {
 			return errKeyPoolExhausted
 		}
 		// Record the failed attempt before refreshing can shrink the enabled pool.
@@ -1197,6 +1219,9 @@ func (p *PersistentOutboundTransformer) PrepareForRetry(ctx context.Context) err
 
 	// If there's another model in the list, advance to it.
 	if p.state.CurrentModelIndex+1 < len(candidate.Models) {
+		if skipKeyPoolExclusion {
+			p.probeModelSkips++
+		}
 		// Increase the model index to the next model.
 		p.state.CurrentModelIndex++
 		p.refreshCandidateAPIFormat(ctx, candidate, p.state.CurrentModelIndex, p.state.LlmRequest)
@@ -1237,7 +1262,22 @@ func (p *PersistentOutboundTransformer) PrepareForRetry(ctx context.Context) err
 // SameChannelRetryLimit lets a channel key pool override the system retry count.
 // An explicit pool value is the total request count, so the initial request is
 // removed before returning the retry-only limit expected by the pipeline.
+// Local weight-adaptive probe model skips never hit upstream and are compensated
+// up to len(Models)-1 so real upstream retries remain available.
 func (p *PersistentOutboundTransformer) SameChannelRetryLimit(defaultLimit int) int {
+	baseLimit := p.baseSameChannelRetryLimit(defaultLimit)
+	if baseLimit <= 0 || p.probeModelSkips <= 0 {
+		return baseLimit
+	}
+	maxBonus := 0
+	if p.state != nil && p.state.CurrentCandidate != nil && len(p.state.CurrentCandidate.Models) > 1 {
+		maxBonus = len(p.state.CurrentCandidate.Models) - 1
+	}
+
+	return baseLimit + min(p.probeModelSkips, maxBonus)
+}
+
+func (p *PersistentOutboundTransformer) baseSameChannelRetryLimit(defaultLimit int) int {
 	if p.state == nil || p.state.CurrentCandidate == nil || p.state.CurrentCandidate.Channel == nil {
 		return defaultLimit
 	}
@@ -1270,7 +1310,7 @@ func (p *PersistentOutboundTransformer) canRetryWithAnotherPoolKey() bool {
 	if (!ch.Credentials.IsAPIKeyPool() && p.keyPoolRetryLimit == nil) || len(ch.Credentials.GetEnabledCredentialRefs(ch.DisabledAPIKeys)) == 0 {
 		return false
 	}
-	limit := p.SameChannelRetryLimit(p.state.settings().RetryPolicy.MaxSingleChannelRetries)
+	limit := p.baseSameChannelRetryLimit(p.state.settings().RetryPolicy.MaxSingleChannelRetries)
 	return limit > p.keyPoolRetries
 }
 

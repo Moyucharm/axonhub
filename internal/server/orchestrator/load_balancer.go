@@ -51,6 +51,40 @@ type LoadBalanceStrategy interface {
 	Name() string
 }
 
+// candidateAwareLoadBalanceStrategy is an optional extension implemented by
+// strategies that need access to the full candidate (e.g. actual channel model
+// entries) when scoring.
+type candidateAwareLoadBalanceStrategy interface {
+	ScoreCandidate(ctx context.Context, candidate *ChannelModelsCandidate, metrics *biz.AggregatedMetrics) float64
+	ScoreCandidateWithDebug(ctx context.Context, candidate *ChannelModelsCandidate, metrics *biz.AggregatedMetrics) (float64, StrategyScore)
+}
+
+func scoreStrategyCandidate(
+	ctx context.Context,
+	strategy LoadBalanceStrategy,
+	candidate *ChannelModelsCandidate,
+	metrics *biz.AggregatedMetrics,
+) float64 {
+	if aware, ok := strategy.(candidateAwareLoadBalanceStrategy); ok {
+		return aware.ScoreCandidate(ctx, candidate, metrics)
+	}
+
+	return strategy.Score(ctx, candidate.Channel, metrics)
+}
+
+func scoreStrategyCandidateWithDebug(
+	ctx context.Context,
+	strategy LoadBalanceStrategy,
+	candidate *ChannelModelsCandidate,
+	metrics *biz.AggregatedMetrics,
+) (float64, StrategyScore) {
+	if aware, ok := strategy.(candidateAwareLoadBalanceStrategy); ok {
+		return aware.ScoreCandidateWithDebug(ctx, candidate, metrics)
+	}
+
+	return strategy.ScoreWithDebug(ctx, candidate.Channel, metrics)
+}
+
 // StrategyScore holds the detailed scoring information from a single strategy.
 type StrategyScore struct {
 	// StrategyName is the name of the strategy
@@ -190,6 +224,81 @@ func (lb *LoadBalancer) TrackSelection(candidate *ChannelModelsCandidate) {
 	}
 }
 
+func (lb *LoadBalancer) weightAdaptiveStrategy() *WeightAdaptiveCooldownStrategy {
+	if lb == nil {
+		return nil
+	}
+
+	for _, strategy := range lb.strategies {
+		if wa, ok := strategy.(*WeightAdaptiveCooldownStrategy); ok {
+			return wa
+		}
+	}
+
+	return nil
+}
+
+type weightAdaptiveScoredCandidate struct {
+	candidate       *ChannelModelsCandidate
+	totalScore      float64
+	coolingState    WeightAdaptiveCooldownState
+	hardUnavailable bool
+	priority        int
+	originalIndex   int
+}
+
+// scoreWeightAdaptiveCandidates reorders each candidate's internal Models once
+// and evaluates every strategy in a single pass so multi-priority layering and
+// cooling-tier ordering use the exact same snapshot and full composite score.
+func (lb *LoadBalancer) scoreWeightAdaptiveCandidates(
+	ctx context.Context,
+	wa *WeightAdaptiveCooldownStrategy,
+	candidates []*ChannelModelsCandidate,
+	model string,
+	stream bool,
+) []weightAdaptiveScoredCandidate {
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	candidates = wa.ReorderCandidatesModels(candidates, model)
+	ctx = contextWithRequestedModel(ctx, model)
+	ctx = contextWithRequestStream(ctx, stream)
+
+	scored := make([]weightAdaptiveScoredCandidate, len(candidates))
+	for i, c := range candidates {
+		metrics, _ := lb.channelMetrics(ctx, c.Channel)
+
+		totalScore := 0.0
+		hardUnavailable := false
+		var coolingState WeightAdaptiveCooldownState
+
+		for _, strategy := range lb.strategies {
+			var score float64
+			if strategy == wa {
+				score, coolingState = wa.scoreCandidateWithState(ctx, c)
+			} else {
+				score = scoreStrategyCandidate(ctx, strategy, c, metrics)
+			}
+			if isHardUnavailableScore(score) {
+				hardUnavailable = true
+			}
+			totalScore += score
+		}
+
+		scored[i] = weightAdaptiveScoredCandidate{
+			candidate:       c,
+			totalScore:      totalScore,
+			coolingState:    coolingState,
+			hardUnavailable: hardUnavailable,
+			priority:        c.Priority,
+			originalIndex:   i,
+		}
+	}
+
+	return scored
+}
+
 func (lb *LoadBalancer) sort(
 	ctx context.Context,
 	candidates []*ChannelModelsCandidate,
@@ -198,6 +307,14 @@ func (lb *LoadBalancer) sort(
 	topK int,
 	trackSelection bool,
 ) []*ChannelModelsCandidate {
+	if len(candidates) == 0 {
+		return candidates
+	}
+
+	if wa := lb.weightAdaptiveStrategy(); wa != nil {
+		candidates = wa.ReorderCandidatesModels(candidates, model)
+	}
+
 	if len(candidates) <= 1 {
 		return candidates
 	}
@@ -235,7 +352,7 @@ func (lb *LoadBalancer) sortProduction(
 		totalScore := 0.0
 		// Apply all strategies
 		for _, strategy := range lb.strategies {
-			totalScore += strategy.Score(ctx, c.Channel, metrics)
+			totalScore += scoreStrategyCandidate(ctx, strategy, c, metrics)
 		}
 
 		scored[i] = candidateScore{
@@ -361,7 +478,7 @@ func (lb *LoadBalancer) sortWithDebug(
 		// Apply all strategies and collect detailed scores
 		for _, strategy := range lb.strategies {
 			scoreStart := time.Now()
-			score, strategyScore := strategy.ScoreWithDebug(ctx, c.Channel, metrics)
+			score, strategyScore := scoreStrategyCandidateWithDebug(ctx, strategy, c, metrics)
 			strategyScore.Duration = time.Since(scoreStart)
 			strategyScores = append(strategyScores, strategyScore)
 			totalScore += score
@@ -429,7 +546,11 @@ func (lb *LoadBalancer) sortWithDebug(
 	lb.logDecision(ctx, candidates, model, selected, topK, time.Since(startTime))
 
 	result := lo.Map(selected, func(decision ChannelDecision, _ int) *ChannelModelsCandidate {
-		// Find the corresponding candidate by channel ID
+		if decision.OriginalIndex >= 0 && decision.OriginalIndex < len(candidates) {
+			return candidates[decision.OriginalIndex]
+		}
+
+		// Fallback by channel ID when OriginalIndex is out of range.
 		for _, c := range candidates {
 			if c.Channel.ID == decision.Channel.ID {
 				return c
