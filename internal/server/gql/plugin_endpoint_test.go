@@ -810,8 +810,7 @@ var pluginMutationFieldSnapshot = []string{
 	"updatePromptProtectionRuleStatus",
 	"updatePromptStatus",
 	"updateProviderQuotaCollectionSettings",
-	"updatePublicStatusDefaultRange",
-	"updatePublicStatusModelOrder",
+	"updatePublicStatusSettings",
 	"updateQuotaRoutingSettings",
 	"updateRetryPolicy",
 	"updateRole",
@@ -853,10 +852,11 @@ func TestPluginSelfHostedOperationsRequireTheirGrantedScopes(t *testing.T) {
 		"resetCPACredentialCooldown(credentialID: 1) { applied }",
 		"resetCPACodexCredential(credentialID: 1, creditID: \"card\")",
 		"resetCPAClaudeCredential(credentialID: 1, grantID: \"grant\") { uncertain }",
-		"updatePublicStatusDefaultRange(range: SIX_HOURS)",
-		"updatePublicStatusModelOrder(modelIDs: [\"gpt-5\"])",
+		"updatePublicStatusSettings(input: { defaultRange: SIX_HOURS }) { defaultRange }",
 	} {
 		_, payload, raw := fx.postPlugin(fx.writerToken, pluginPagesID, "mutation { "+field+" }")
 		require.Contains(t, graphqlErrorMessage(t, payload), "permission denied", raw)
 	}
+	_, payload, raw := fx.postPlugin(fx.writerToken, pluginPagesID, "query { publicStatusSettings { defaultRange } }")
+	require.Contains(t, graphqlErrorMessage(t, payload), "permission denied", raw)
 }

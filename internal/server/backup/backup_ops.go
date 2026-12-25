@@ -115,6 +115,7 @@ var systemConfigBackupKeys = []string{
 	biz.SystemKeyModelSettings,
 	biz.SystemKeyPublicStatusModelOrder,
 	biz.SystemKeyPublicStatusDefaultRange,
+	biz.SystemKeyPublicStatusAutoConfig,
 	biz.SystemKeyChannelSettings,
 	biz.SystemKeyGeneralSettings,
 	biz.SystemKeyUserAgentPassThrough,

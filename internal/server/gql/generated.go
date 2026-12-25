@@ -1604,8 +1604,7 @@ type ComplexityRoot struct {
 		UpdatePromptProtectionRuleStatus      func(childComplexity int, id objects.GUID, status promptprotectionrule.Status) int
 		UpdatePromptStatus                    func(childComplexity int, id objects.GUID, status prompt.Status) int
 		UpdateProviderQuotaCollectionSettings func(childComplexity int, input UpdateProviderQuotaCollectionSettingsInput) int
-		UpdatePublicStatusDefaultRange        func(childComplexity int, rangeArg biz.PublicStatusRange) int
-		UpdatePublicStatusModelOrder          func(childComplexity int, modelIDs []string) int
+		UpdatePublicStatusSettings            func(childComplexity int, input biz.UpdatePublicStatusSettingsInput) int
 		UpdateQuotaRoutingSettings            func(childComplexity int, input UpdateQuotaRoutingSettingsInput) int
 		UpdateRetryPolicy                     func(childComplexity int, input biz.RetryPolicy) int
 		UpdateRole                            func(childComplexity int, id objects.GUID, input ent.UpdateRoleInput) int
@@ -2062,6 +2061,25 @@ type ComplexityRoot struct {
 		Username func(childComplexity int) int
 	}
 
+	PublicStatusAliasRedirect struct {
+		From func(childComplexity int) int
+		To   func(childComplexity int) int
+	}
+
+	PublicStatusAutoConfig struct {
+		AliasRedirects func(childComplexity int) int
+		Enabled        func(childComplexity int) int
+		ExcludedModels func(childComplexity int) int
+		MaxModels      func(childComplexity int) int
+		MinRequests    func(childComplexity int) int
+	}
+
+	PublicStatusSettings struct {
+		Auto         func(childComplexity int) int
+		DefaultRange func(childComplexity int) int
+		ModelOrder   func(childComplexity int) int
+	}
+
 	Query struct {
 		APIKeyProfileTemplates          func(childComplexity int, after *entgql.Cursor[int], first *int, before *entgql.Cursor[int], last *int, orderBy *ent.APIKeyProfileTemplateOrder, where *ent.APIKeyProfileTemplateWhereInput) int
 		APIKeyQuotaUsages               func(childComplexity int, apiKeyID objects.GUID) int
@@ -2131,6 +2149,7 @@ type ComplexityRoot struct {
 		ProviderQuotaCollectionSettings func(childComplexity int) int
 		ProvidersCatalog                func(childComplexity int, filtered *bool) int
 		ProxyPresets                    func(childComplexity int) int
+		PublicStatusSettings            func(childComplexity int) int
 		QueryCPACredentials             func(childComplexity int, input biz.QueryCPACredentialsInput) int
 		QueryCPAUsageEvents             func(childComplexity int, input biz.QueryCPAUsageEventsInput) int
 		QueryChannels                   func(childComplexity int, input biz.QueryChannelsInput) int
@@ -3069,8 +3088,7 @@ type MutationResolver interface {
 	BulkDisableModels(ctx context.Context, ids []*objects.GUID) (bool, error)
 	BulkEnableModels(ctx context.Context, ids []*objects.GUID) (bool, error)
 	BulkDeleteModels(ctx context.Context, ids []*objects.GUID) (bool, error)
-	UpdatePublicStatusModelOrder(ctx context.Context, modelIDs []string) (bool, error)
-	UpdatePublicStatusDefaultRange(ctx context.Context, rangeArg biz.PublicStatusRange) (bool, error)
+	UpdatePublicStatusSettings(ctx context.Context, input biz.UpdatePublicStatusSettingsInput) (*biz.PublicStatusSettings, error)
 	ApplyCatalogImport(ctx context.Context, scope biz.CatalogImportScope, revision string, selections []*biz.CatalogImportSelection) ([]*biz.CatalogImportOutcome, error)
 	Backup(ctx context.Context, input backup.BackupOptions) (*BackupPayload, error)
 	Restore(ctx context.Context, file graphql.Upload, input backup.RestoreOptions) (*RestorePayload, error)
@@ -3222,6 +3240,7 @@ type QueryResolver interface {
 	QueryModels(ctx context.Context, input QueryModelsInput) ([]*biz.ModelIdentityWithStatus, error)
 	QueryModelChannelConnections(ctx context.Context, associations []*objects.ModelAssociation) ([]*biz.ModelChannelConnection, error)
 	QueryUnassociatedChannels(ctx context.Context) ([]*biz.UnassociatedChannel, error)
+	PublicStatusSettings(ctx context.Context) (*biz.PublicStatusSettings, error)
 	CatalogImportPreview(ctx context.Context, scope biz.CatalogImportScope) (*biz.CatalogImportPreview, error)
 	ModelCatalogOffers(ctx context.Context, providers []string, first *int, after *string, refresh *bool) (*biz.ModelCatalogOffersPage, error)
 	AutoBackupSettings(ctx context.Context) (*biz.AutoBackupSettings, error)
@@ -10203,28 +10222,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Mutation.UpdateProviderQuotaCollectionSettings(childComplexity, args["input"].(UpdateProviderQuotaCollectionSettingsInput)), true
-	case "Mutation.updatePublicStatusDefaultRange":
-		if e.complexity.Mutation.UpdatePublicStatusDefaultRange == nil {
+	case "Mutation.updatePublicStatusSettings":
+		if e.complexity.Mutation.UpdatePublicStatusSettings == nil {
 			break
 		}
 
-		args, err := ec.field_Mutation_updatePublicStatusDefaultRange_args(ctx, rawArgs)
+		args, err := ec.field_Mutation_updatePublicStatusSettings_args(ctx, rawArgs)
 		if err != nil {
 			return 0, false
 		}
 
-		return e.complexity.Mutation.UpdatePublicStatusDefaultRange(childComplexity, args["range"].(biz.PublicStatusRange)), true
-	case "Mutation.updatePublicStatusModelOrder":
-		if e.complexity.Mutation.UpdatePublicStatusModelOrder == nil {
-			break
-		}
-
-		args, err := ec.field_Mutation_updatePublicStatusModelOrder_args(ctx, rawArgs)
-		if err != nil {
-			return 0, false
-		}
-
-		return e.complexity.Mutation.UpdatePublicStatusModelOrder(childComplexity, args["modelIDs"].([]string)), true
+		return e.complexity.Mutation.UpdatePublicStatusSettings(childComplexity, args["input"].(biz.UpdatePublicStatusSettingsInput)), true
 	case "Mutation.updateQuotaRoutingSettings":
 		if e.complexity.Mutation.UpdateQuotaRoutingSettings == nil {
 			break
@@ -12062,6 +12070,69 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 
 		return e.complexity.ProxyPreset.Username(childComplexity), true
 
+	case "PublicStatusAliasRedirect.from":
+		if e.complexity.PublicStatusAliasRedirect.From == nil {
+			break
+		}
+
+		return e.complexity.PublicStatusAliasRedirect.From(childComplexity), true
+	case "PublicStatusAliasRedirect.to":
+		if e.complexity.PublicStatusAliasRedirect.To == nil {
+			break
+		}
+
+		return e.complexity.PublicStatusAliasRedirect.To(childComplexity), true
+
+	case "PublicStatusAutoConfig.aliasRedirects":
+		if e.complexity.PublicStatusAutoConfig.AliasRedirects == nil {
+			break
+		}
+
+		return e.complexity.PublicStatusAutoConfig.AliasRedirects(childComplexity), true
+	case "PublicStatusAutoConfig.enabled":
+		if e.complexity.PublicStatusAutoConfig.Enabled == nil {
+			break
+		}
+
+		return e.complexity.PublicStatusAutoConfig.Enabled(childComplexity), true
+	case "PublicStatusAutoConfig.excludedModels":
+		if e.complexity.PublicStatusAutoConfig.ExcludedModels == nil {
+			break
+		}
+
+		return e.complexity.PublicStatusAutoConfig.ExcludedModels(childComplexity), true
+	case "PublicStatusAutoConfig.maxModels":
+		if e.complexity.PublicStatusAutoConfig.MaxModels == nil {
+			break
+		}
+
+		return e.complexity.PublicStatusAutoConfig.MaxModels(childComplexity), true
+	case "PublicStatusAutoConfig.minRequests":
+		if e.complexity.PublicStatusAutoConfig.MinRequests == nil {
+			break
+		}
+
+		return e.complexity.PublicStatusAutoConfig.MinRequests(childComplexity), true
+
+	case "PublicStatusSettings.auto":
+		if e.complexity.PublicStatusSettings.Auto == nil {
+			break
+		}
+
+		return e.complexity.PublicStatusSettings.Auto(childComplexity), true
+	case "PublicStatusSettings.defaultRange":
+		if e.complexity.PublicStatusSettings.DefaultRange == nil {
+			break
+		}
+
+		return e.complexity.PublicStatusSettings.DefaultRange(childComplexity), true
+	case "PublicStatusSettings.modelOrder":
+		if e.complexity.PublicStatusSettings.ModelOrder == nil {
+			break
+		}
+
+		return e.complexity.PublicStatusSettings.ModelOrder(childComplexity), true
+
 	case "Query.apiKeyProfileTemplates":
 		if e.complexity.Query.APIKeyProfileTemplates == nil {
 			break
@@ -12680,6 +12751,12 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Query.ProxyPresets(childComplexity), true
+	case "Query.publicStatusSettings":
+		if e.complexity.Query.PublicStatusSettings == nil {
+			break
+		}
+
+		return e.complexity.Query.PublicStatusSettings(childComplexity), true
 	case "Query.queryCPACredentials":
 		if e.complexity.Query.QueryCPACredentials == nil {
 			break
@@ -15940,6 +16017,8 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputProviderQuotaStatusOrder,
 		ec.unmarshalInputProviderQuotaStatusWhereInput,
 		ec.unmarshalInputProxyConfigInput,
+		ec.unmarshalInputPublicStatusAliasRedirectInput,
+		ec.unmarshalInputPublicStatusAutoConfigInput,
 		ec.unmarshalInputQueryCPACredentialsInput,
 		ec.unmarshalInputQueryCPAUsageEventsInput,
 		ec.unmarshalInputQueryChannelInput,
@@ -15998,6 +16077,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputUpdatePromptInput,
 		ec.unmarshalInputUpdatePromptProtectionRuleInput,
 		ec.unmarshalInputUpdateProviderQuotaCollectionSettingsInput,
+		ec.unmarshalInputUpdatePublicStatusSettingsInput,
 		ec.unmarshalInputUpdateQuotaRoutingSettingsInput,
 		ec.unmarshalInputUpdateRequestInput,
 		ec.unmarshalInputUpdateRetryPolicyInput,
@@ -18325,25 +18405,14 @@ func (ec *executionContext) field_Mutation_updateProviderQuotaCollectionSettings
 	return args, nil
 }
 
-func (ec *executionContext) field_Mutation_updatePublicStatusDefaultRange_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+func (ec *executionContext) field_Mutation_updatePublicStatusSettings_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "range", ec.unmarshalNPublicStatusRange2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusRange)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "input", ec.unmarshalNUpdatePublicStatusSettingsInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐUpdatePublicStatusSettingsInput)
 	if err != nil {
 		return nil, err
 	}
-	args["range"] = arg0
-	return args, nil
-}
-
-func (ec *executionContext) field_Mutation_updatePublicStatusModelOrder_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
-	var err error
-	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "modelIDs", ec.unmarshalNString2ᚕstringᚄ)
-	if err != nil {
-		return nil, err
-	}
-	args["modelIDs"] = arg0
+	args["input"] = arg0
 	return args, nil
 }
 
@@ -53872,31 +53941,39 @@ func (ec *executionContext) fieldContext_Mutation_bulkDeleteModels(ctx context.C
 	return fc, nil
 }
 
-func (ec *executionContext) _Mutation_updatePublicStatusModelOrder(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+func (ec *executionContext) _Mutation_updatePublicStatusSettings(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
 		ec.OperationContext,
 		field,
-		ec.fieldContext_Mutation_updatePublicStatusModelOrder,
+		ec.fieldContext_Mutation_updatePublicStatusSettings,
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.resolvers.Mutation().UpdatePublicStatusModelOrder(ctx, fc.Args["modelIDs"].([]string))
+			return ec.resolvers.Mutation().UpdatePublicStatusSettings(ctx, fc.Args["input"].(biz.UpdatePublicStatusSettingsInput))
 		},
 		nil,
-		ec.marshalNBoolean2bool,
+		ec.marshalNPublicStatusSettings2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusSettings,
 		true,
 		true,
 	)
 }
 
-func (ec *executionContext) fieldContext_Mutation_updatePublicStatusModelOrder(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+func (ec *executionContext) fieldContext_Mutation_updatePublicStatusSettings(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	fc = &graphql.FieldContext{
 		Object:     "Mutation",
 		Field:      field,
 		IsMethod:   true,
 		IsResolver: true,
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return nil, errors.New("field of type Boolean does not have child fields")
+			switch field.Name {
+			case "defaultRange":
+				return ec.fieldContext_PublicStatusSettings_defaultRange(ctx, field)
+			case "modelOrder":
+				return ec.fieldContext_PublicStatusSettings_modelOrder(ctx, field)
+			case "auto":
+				return ec.fieldContext_PublicStatusSettings_auto(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type PublicStatusSettings", field.Name)
 		},
 	}
 	defer func() {
@@ -53906,48 +53983,7 @@ func (ec *executionContext) fieldContext_Mutation_updatePublicStatusModelOrder(c
 		}
 	}()
 	ctx = graphql.WithFieldContext(ctx, fc)
-	if fc.Args, err = ec.field_Mutation_updatePublicStatusModelOrder_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
-		ec.Error(ctx, err)
-		return fc, err
-	}
-	return fc, nil
-}
-
-func (ec *executionContext) _Mutation_updatePublicStatusDefaultRange(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
-	return graphql.ResolveField(
-		ctx,
-		ec.OperationContext,
-		field,
-		ec.fieldContext_Mutation_updatePublicStatusDefaultRange,
-		func(ctx context.Context) (any, error) {
-			fc := graphql.GetFieldContext(ctx)
-			return ec.resolvers.Mutation().UpdatePublicStatusDefaultRange(ctx, fc.Args["range"].(biz.PublicStatusRange))
-		},
-		nil,
-		ec.marshalNBoolean2bool,
-		true,
-		true,
-	)
-}
-
-func (ec *executionContext) fieldContext_Mutation_updatePublicStatusDefaultRange(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
-	fc = &graphql.FieldContext{
-		Object:     "Mutation",
-		Field:      field,
-		IsMethod:   true,
-		IsResolver: true,
-		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
-			return nil, errors.New("field of type Boolean does not have child fields")
-		},
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			err = ec.Recover(ctx, r)
-			ec.Error(ctx, err)
-		}
-	}()
-	ctx = graphql.WithFieldContext(ctx, fc)
-	if fc.Args, err = ec.field_Mutation_updatePublicStatusDefaultRange_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+	if fc.Args, err = ec.field_Mutation_updatePublicStatusSettings_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
 		ec.Error(ctx, err)
 		return fc, err
 	}
@@ -64659,6 +64695,314 @@ func (ec *executionContext) fieldContext_ProxyPreset_password(_ context.Context,
 	return fc, nil
 }
 
+func (ec *executionContext) _PublicStatusAliasRedirect_from(ctx context.Context, field graphql.CollectedField, obj *biz.PublicStatusAliasRedirect) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PublicStatusAliasRedirect_from,
+		func(ctx context.Context) (any, error) {
+			return obj.From, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PublicStatusAliasRedirect_from(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PublicStatusAliasRedirect",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PublicStatusAliasRedirect_to(ctx context.Context, field graphql.CollectedField, obj *biz.PublicStatusAliasRedirect) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PublicStatusAliasRedirect_to,
+		func(ctx context.Context) (any, error) {
+			return obj.To, nil
+		},
+		nil,
+		ec.marshalNString2string,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PublicStatusAliasRedirect_to(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PublicStatusAliasRedirect",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PublicStatusAutoConfig_enabled(ctx context.Context, field graphql.CollectedField, obj *biz.PublicStatusAutoConfig) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PublicStatusAutoConfig_enabled,
+		func(ctx context.Context) (any, error) {
+			return obj.Enabled, nil
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PublicStatusAutoConfig_enabled(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PublicStatusAutoConfig",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PublicStatusAutoConfig_maxModels(ctx context.Context, field graphql.CollectedField, obj *biz.PublicStatusAutoConfig) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PublicStatusAutoConfig_maxModels,
+		func(ctx context.Context) (any, error) {
+			return obj.MaxModels, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PublicStatusAutoConfig_maxModels(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PublicStatusAutoConfig",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PublicStatusAutoConfig_minRequests(ctx context.Context, field graphql.CollectedField, obj *biz.PublicStatusAutoConfig) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PublicStatusAutoConfig_minRequests,
+		func(ctx context.Context) (any, error) {
+			return obj.MinRequests, nil
+		},
+		nil,
+		ec.marshalNInt2int,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PublicStatusAutoConfig_minRequests(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PublicStatusAutoConfig",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PublicStatusAutoConfig_excludedModels(ctx context.Context, field graphql.CollectedField, obj *biz.PublicStatusAutoConfig) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PublicStatusAutoConfig_excludedModels,
+		func(ctx context.Context) (any, error) {
+			return obj.ExcludedModels, nil
+		},
+		nil,
+		ec.marshalNString2ᚕstringᚄ,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PublicStatusAutoConfig_excludedModels(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PublicStatusAutoConfig",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PublicStatusAutoConfig_aliasRedirects(ctx context.Context, field graphql.CollectedField, obj *biz.PublicStatusAutoConfig) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PublicStatusAutoConfig_aliasRedirects,
+		func(ctx context.Context) (any, error) {
+			return obj.AliasRedirects, nil
+		},
+		nil,
+		ec.marshalNPublicStatusAliasRedirect2ᚕgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusAliasRedirectᚄ,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PublicStatusAutoConfig_aliasRedirects(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PublicStatusAutoConfig",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "from":
+				return ec.fieldContext_PublicStatusAliasRedirect_from(ctx, field)
+			case "to":
+				return ec.fieldContext_PublicStatusAliasRedirect_to(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type PublicStatusAliasRedirect", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PublicStatusSettings_defaultRange(ctx context.Context, field graphql.CollectedField, obj *biz.PublicStatusSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PublicStatusSettings_defaultRange,
+		func(ctx context.Context) (any, error) {
+			return obj.DefaultRange, nil
+		},
+		nil,
+		ec.marshalNPublicStatusRange2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusRange,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PublicStatusSettings_defaultRange(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PublicStatusSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type PublicStatusRange does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PublicStatusSettings_modelOrder(ctx context.Context, field graphql.CollectedField, obj *biz.PublicStatusSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PublicStatusSettings_modelOrder,
+		func(ctx context.Context) (any, error) {
+			return obj.ModelOrder, nil
+		},
+		nil,
+		ec.marshalNString2ᚕstringᚄ,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PublicStatusSettings_modelOrder(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PublicStatusSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _PublicStatusSettings_auto(ctx context.Context, field graphql.CollectedField, obj *biz.PublicStatusSettings) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_PublicStatusSettings_auto,
+		func(ctx context.Context) (any, error) {
+			return obj.Auto, nil
+		},
+		nil,
+		ec.marshalNPublicStatusAutoConfig2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusAutoConfig,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_PublicStatusSettings_auto(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "PublicStatusSettings",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "enabled":
+				return ec.fieldContext_PublicStatusAutoConfig_enabled(ctx, field)
+			case "maxModels":
+				return ec.fieldContext_PublicStatusAutoConfig_maxModels(ctx, field)
+			case "minRequests":
+				return ec.fieldContext_PublicStatusAutoConfig_minRequests(ctx, field)
+			case "excludedModels":
+				return ec.fieldContext_PublicStatusAutoConfig_excludedModels(ctx, field)
+			case "aliasRedirects":
+				return ec.fieldContext_PublicStatusAutoConfig_aliasRedirects(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type PublicStatusAutoConfig", field.Name)
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Query_node(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -68381,6 +68725,43 @@ func (ec *executionContext) fieldContext_Query_queryUnassociatedChannels(_ conte
 				return ec.fieldContext_UnassociatedChannel_models(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type UnassociatedChannel", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Query_publicStatusSettings(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Query_publicStatusSettings,
+		func(ctx context.Context) (any, error) {
+			return ec.resolvers.Query().PublicStatusSettings(ctx)
+		},
+		nil,
+		ec.marshalNPublicStatusSettings2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusSettings,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Query_publicStatusSettings(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "defaultRange":
+				return ec.fieldContext_PublicStatusSettings_defaultRange(ctx, field)
+			case "modelOrder":
+				return ec.fieldContext_PublicStatusSettings_modelOrder(ctx, field)
+			case "auto":
+				return ec.fieldContext_PublicStatusSettings_auto(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type PublicStatusSettings", field.Name)
 		},
 	}
 	return fc, nil
@@ -101903,6 +102284,95 @@ func (ec *executionContext) unmarshalInputProxyConfigInput(ctx context.Context, 
 	return it, nil
 }
 
+func (ec *executionContext) unmarshalInputPublicStatusAliasRedirectInput(ctx context.Context, obj any) (biz.PublicStatusAliasRedirect, error) {
+	var it biz.PublicStatusAliasRedirect
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"from", "to"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "from":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("from"))
+			data, err := ec.unmarshalNString2string(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.From = data
+		case "to":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("to"))
+			data, err := ec.unmarshalNString2string(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.To = data
+		}
+	}
+
+	return it, nil
+}
+
+func (ec *executionContext) unmarshalInputPublicStatusAutoConfigInput(ctx context.Context, obj any) (biz.PublicStatusAutoConfig, error) {
+	var it biz.PublicStatusAutoConfig
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"enabled", "maxModels", "minRequests", "excludedModels", "aliasRedirects"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "enabled":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("enabled"))
+			data, err := ec.unmarshalNBoolean2bool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Enabled = data
+		case "maxModels":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("maxModels"))
+			data, err := ec.unmarshalNInt2int(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.MaxModels = data
+		case "minRequests":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("minRequests"))
+			data, err := ec.unmarshalNInt2int(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.MinRequests = data
+		case "excludedModels":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("excludedModels"))
+			data, err := ec.unmarshalNString2ᚕstringᚄ(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ExcludedModels = data
+		case "aliasRedirects":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("aliasRedirects"))
+			data, err := ec.unmarshalNPublicStatusAliasRedirectInput2ᚕgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusAliasRedirectᚄ(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.AliasRedirects = data
+		}
+	}
+
+	return it, nil
+}
+
 func (ec *executionContext) unmarshalInputQueryCPACredentialsInput(ctx context.Context, obj any) (biz.QueryCPACredentialsInput, error) {
 	var it biz.QueryCPACredentialsInput
 	asMap := map[string]any{}
@@ -109617,6 +110087,47 @@ func (ec *executionContext) unmarshalInputUpdateProviderQuotaCollectionSettingsI
 				return it, err
 			}
 			it.Providers = data
+		}
+	}
+
+	return it, nil
+}
+
+func (ec *executionContext) unmarshalInputUpdatePublicStatusSettingsInput(ctx context.Context, obj any) (biz.UpdatePublicStatusSettingsInput, error) {
+	var it biz.UpdatePublicStatusSettingsInput
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"defaultRange", "modelOrder", "auto"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "defaultRange":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("defaultRange"))
+			data, err := ec.unmarshalOPublicStatusRange2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusRange(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.DefaultRange = data
+		case "modelOrder":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("modelOrder"))
+			data, err := ec.unmarshalOString2ᚕstringᚄ(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ModelOrder = data
+		case "auto":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("auto"))
+			data, err := ec.unmarshalOPublicStatusAutoConfigInput2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusAutoConfig(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Auto = data
 		}
 	}
 
@@ -126333,16 +126844,9 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
-		case "updatePublicStatusModelOrder":
+		case "updatePublicStatusSettings":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
-				return ec._Mutation_updatePublicStatusModelOrder(ctx, field)
-			})
-			if out.Values[i] == graphql.Null {
-				out.Invalids++
-			}
-		case "updatePublicStatusDefaultRange":
-			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
-				return ec._Mutation_updatePublicStatusDefaultRange(ctx, field)
+				return ec._Mutation_updatePublicStatusSettings(ctx, field)
 			})
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
@@ -130439,6 +130943,158 @@ func (ec *executionContext) _ProxyPreset(ctx context.Context, sel ast.SelectionS
 	return out
 }
 
+var publicStatusAliasRedirectImplementors = []string{"PublicStatusAliasRedirect"}
+
+func (ec *executionContext) _PublicStatusAliasRedirect(ctx context.Context, sel ast.SelectionSet, obj *biz.PublicStatusAliasRedirect) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, publicStatusAliasRedirectImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("PublicStatusAliasRedirect")
+		case "from":
+			out.Values[i] = ec._PublicStatusAliasRedirect_from(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "to":
+			out.Values[i] = ec._PublicStatusAliasRedirect_to(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var publicStatusAutoConfigImplementors = []string{"PublicStatusAutoConfig"}
+
+func (ec *executionContext) _PublicStatusAutoConfig(ctx context.Context, sel ast.SelectionSet, obj *biz.PublicStatusAutoConfig) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, publicStatusAutoConfigImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("PublicStatusAutoConfig")
+		case "enabled":
+			out.Values[i] = ec._PublicStatusAutoConfig_enabled(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "maxModels":
+			out.Values[i] = ec._PublicStatusAutoConfig_maxModels(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "minRequests":
+			out.Values[i] = ec._PublicStatusAutoConfig_minRequests(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "excludedModels":
+			out.Values[i] = ec._PublicStatusAutoConfig_excludedModels(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "aliasRedirects":
+			out.Values[i] = ec._PublicStatusAutoConfig_aliasRedirects(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var publicStatusSettingsImplementors = []string{"PublicStatusSettings"}
+
+func (ec *executionContext) _PublicStatusSettings(ctx context.Context, sel ast.SelectionSet, obj *biz.PublicStatusSettings) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, publicStatusSettingsImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("PublicStatusSettings")
+		case "defaultRange":
+			out.Values[i] = ec._PublicStatusSettings_defaultRange(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "modelOrder":
+			out.Values[i] = ec._PublicStatusSettings_modelOrder(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "auto":
+			out.Values[i] = ec._PublicStatusSettings_auto(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
 var queryImplementors = []string{"Query"}
 
 func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) graphql.Marshaler {
@@ -132219,6 +132875,28 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 					}
 				}()
 				res = ec._Query_queryUnassociatedChannels(ctx, field)
+				if res == graphql.Null {
+					atomic.AddUint32(&fs.Invalids, 1)
+				}
+				return res
+			}
+
+			rrm := func(ctx context.Context) graphql.Marshaler {
+				return ec.OperationContext.RootResolverMiddleware(ctx,
+					func(ctx context.Context) graphql.Marshaler { return innerFunc(ctx, out) })
+			}
+
+			out.Concurrently(i, func(ctx context.Context) graphql.Marshaler { return rrm(innerCtx) })
+		case "publicStatusSettings":
+			field := field
+
+			innerFunc := func(ctx context.Context, fs *graphql.FieldSet) (res graphql.Marshaler) {
+				defer func() {
+					if r := recover(); r != nil {
+						ec.Error(ctx, ec.Recover(ctx, r))
+					}
+				}()
+				res = ec._Query_publicStatusSettings(ctx, field)
 				if res == graphql.Null {
 					atomic.AddUint32(&fs.Invalids, 1)
 				}
@@ -146959,6 +147637,78 @@ func (ec *executionContext) marshalNProxyType2githubᚗcomᚋloopljᚋaxonhubᚋ
 	return res
 }
 
+func (ec *executionContext) marshalNPublicStatusAliasRedirect2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusAliasRedirect(ctx context.Context, sel ast.SelectionSet, v biz.PublicStatusAliasRedirect) graphql.Marshaler {
+	return ec._PublicStatusAliasRedirect(ctx, sel, &v)
+}
+
+func (ec *executionContext) marshalNPublicStatusAliasRedirect2ᚕgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusAliasRedirectᚄ(ctx context.Context, sel ast.SelectionSet, v []biz.PublicStatusAliasRedirect) graphql.Marshaler {
+	ret := make(graphql.Array, len(v))
+	var wg sync.WaitGroup
+	isLen1 := len(v) == 1
+	if !isLen1 {
+		wg.Add(len(v))
+	}
+	for i := range v {
+		i := i
+		fc := &graphql.FieldContext{
+			Index:  &i,
+			Result: &v[i],
+		}
+		ctx := graphql.WithFieldContext(ctx, fc)
+		f := func(i int) {
+			defer func() {
+				if r := recover(); r != nil {
+					ec.Error(ctx, ec.Recover(ctx, r))
+					ret = nil
+				}
+			}()
+			if !isLen1 {
+				defer wg.Done()
+			}
+			ret[i] = ec.marshalNPublicStatusAliasRedirect2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusAliasRedirect(ctx, sel, v[i])
+		}
+		if isLen1 {
+			f(i)
+		} else {
+			go f(i)
+		}
+
+	}
+	wg.Wait()
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) unmarshalNPublicStatusAliasRedirectInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusAliasRedirect(ctx context.Context, v any) (biz.PublicStatusAliasRedirect, error) {
+	res, err := ec.unmarshalInputPublicStatusAliasRedirectInput(ctx, v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) unmarshalNPublicStatusAliasRedirectInput2ᚕgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusAliasRedirectᚄ(ctx context.Context, v any) ([]biz.PublicStatusAliasRedirect, error) {
+	var vSlice []any
+	vSlice = graphql.CoerceList(v)
+	var err error
+	res := make([]biz.PublicStatusAliasRedirect, len(vSlice))
+	for i := range vSlice {
+		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
+		res[i], err = ec.unmarshalNPublicStatusAliasRedirectInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusAliasRedirect(ctx, vSlice[i])
+		if err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+func (ec *executionContext) marshalNPublicStatusAutoConfig2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusAutoConfig(ctx context.Context, sel ast.SelectionSet, v biz.PublicStatusAutoConfig) graphql.Marshaler {
+	return ec._PublicStatusAutoConfig(ctx, sel, &v)
+}
+
 func (ec *executionContext) unmarshalNPublicStatusRange2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusRange(ctx context.Context, v any) (biz.PublicStatusRange, error) {
 	var res biz.PublicStatusRange
 	err := res.UnmarshalGQL(v)
@@ -146967,6 +147717,20 @@ func (ec *executionContext) unmarshalNPublicStatusRange2githubᚗcomᚋloopljᚋ
 
 func (ec *executionContext) marshalNPublicStatusRange2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusRange(ctx context.Context, sel ast.SelectionSet, v biz.PublicStatusRange) graphql.Marshaler {
 	return v
+}
+
+func (ec *executionContext) marshalNPublicStatusSettings2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusSettings(ctx context.Context, sel ast.SelectionSet, v biz.PublicStatusSettings) graphql.Marshaler {
+	return ec._PublicStatusSettings(ctx, sel, &v)
+}
+
+func (ec *executionContext) marshalNPublicStatusSettings2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusSettings(ctx context.Context, sel ast.SelectionSet, v *biz.PublicStatusSettings) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._PublicStatusSettings(ctx, sel, v)
 }
 
 func (ec *executionContext) unmarshalNQueryCPACredentialsInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐQueryCPACredentialsInput(ctx context.Context, v any) (biz.QueryCPACredentialsInput, error) {
@@ -148372,6 +149136,11 @@ func (ec *executionContext) unmarshalNUpdatePromptProtectionRuleInput2githubᚗc
 
 func (ec *executionContext) unmarshalNUpdateProviderQuotaCollectionSettingsInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋgqlᚐUpdateProviderQuotaCollectionSettingsInput(ctx context.Context, v any) (UpdateProviderQuotaCollectionSettingsInput, error) {
 	res, err := ec.unmarshalInputUpdateProviderQuotaCollectionSettingsInput(ctx, v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) unmarshalNUpdatePublicStatusSettingsInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐUpdatePublicStatusSettingsInput(ctx context.Context, v any) (biz.UpdatePublicStatusSettingsInput, error) {
+	res, err := ec.unmarshalInputUpdatePublicStatusSettingsInput(ctx, v)
 	return res, graphql.ErrorOnPath(ctx, err)
 }
 
@@ -154247,6 +155016,30 @@ func (ec *executionContext) unmarshalOProxyConfigInput2ᚖgithubᚗcomᚋlooplj�
 	}
 	res, err := ec.unmarshalInputProxyConfigInput(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) unmarshalOPublicStatusAutoConfigInput2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusAutoConfig(ctx context.Context, v any) (*biz.PublicStatusAutoConfig, error) {
+	if v == nil {
+		return nil, nil
+	}
+	res, err := ec.unmarshalInputPublicStatusAutoConfigInput(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) unmarshalOPublicStatusRange2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusRange(ctx context.Context, v any) (*biz.PublicStatusRange, error) {
+	if v == nil {
+		return nil, nil
+	}
+	var res = new(biz.PublicStatusRange)
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalOPublicStatusRange2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusRange(ctx context.Context, sel ast.SelectionSet, v *biz.PublicStatusRange) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return v
 }
 
 func (ec *executionContext) unmarshalOQuotaRoutingMode2ᚖgithubᚗcomᚋloopljᚋaxonhubᚋinternalᚋobjectsᚐQuotaRoutingMode(ctx context.Context, v any) (*objects.QuotaRoutingMode, error) {

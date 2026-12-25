@@ -2695,22 +2695,6 @@ func (c *ModelClient) GetX(ctx context.Context, id int) *Model {
 	return obj
 }
 
-// QueryModelProbes queries the model_probes edge of a Model.
-func (c *ModelClient) QueryModelProbes(_m *Model) *ModelProbeQuery {
-	query := (&ModelProbeClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(model.Table, model.FieldID, id),
-			sqlgraph.To(modelprobe.Table, modelprobe.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, model.ModelProbesTable, model.ModelProbesColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
 // Hooks returns the client hooks.
 func (c *ModelClient) Hooks() []Hook {
 	hooks := c.hooks.Model
@@ -2844,22 +2828,6 @@ func (c *ModelProbeClient) GetX(ctx context.Context, id int) *ModelProbe {
 		panic(err)
 	}
 	return obj
-}
-
-// QueryModel queries the model edge of a ModelProbe.
-func (c *ModelProbeClient) QueryModel(_m *ModelProbe) *ModelQuery {
-	query := (&ModelClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(modelprobe.Table, modelprobe.FieldID, id),
-			sqlgraph.To(model.Table, model.FieldID),
-			sqlgraph.Edge(sqlgraph.M2O, true, modelprobe.ModelTable, modelprobe.ModelColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
 }
 
 // Hooks returns the client hooks.

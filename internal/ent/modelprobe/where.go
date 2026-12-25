@@ -4,7 +4,6 @@ package modelprobe
 
 import (
 	"entgo.io/ent/dialect/sql"
-	"entgo.io/ent/dialect/sql/sqlgraph"
 	"github.com/looplj/axonhub/internal/ent/predicate"
 )
 
@@ -53,9 +52,9 @@ func IDLTE(id int) predicate.ModelProbe {
 	return predicate.ModelProbe(sql.FieldLTE(FieldID, id))
 }
 
-// ModelID applies equality check predicate on the "model_id" field. It's identical to ModelIDEQ.
-func ModelID(v int) predicate.ModelProbe {
-	return predicate.ModelProbe(sql.FieldEQ(FieldModelID, v))
+// ProbeKey applies equality check predicate on the "probe_key" field. It's identical to ProbeKeyEQ.
+func ProbeKey(v string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldEQ(FieldProbeKey, v))
 }
 
 // TotalRequestCount applies equality check predicate on the "total_request_count" field. It's identical to TotalRequestCountEQ.
@@ -83,24 +82,69 @@ func Timestamp(v int64) predicate.ModelProbe {
 	return predicate.ModelProbe(sql.FieldEQ(FieldTimestamp, v))
 }
 
-// ModelIDEQ applies the EQ predicate on the "model_id" field.
-func ModelIDEQ(v int) predicate.ModelProbe {
-	return predicate.ModelProbe(sql.FieldEQ(FieldModelID, v))
+// ProbeKeyEQ applies the EQ predicate on the "probe_key" field.
+func ProbeKeyEQ(v string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldEQ(FieldProbeKey, v))
 }
 
-// ModelIDNEQ applies the NEQ predicate on the "model_id" field.
-func ModelIDNEQ(v int) predicate.ModelProbe {
-	return predicate.ModelProbe(sql.FieldNEQ(FieldModelID, v))
+// ProbeKeyNEQ applies the NEQ predicate on the "probe_key" field.
+func ProbeKeyNEQ(v string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldNEQ(FieldProbeKey, v))
 }
 
-// ModelIDIn applies the In predicate on the "model_id" field.
-func ModelIDIn(vs ...int) predicate.ModelProbe {
-	return predicate.ModelProbe(sql.FieldIn(FieldModelID, vs...))
+// ProbeKeyIn applies the In predicate on the "probe_key" field.
+func ProbeKeyIn(vs ...string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldIn(FieldProbeKey, vs...))
 }
 
-// ModelIDNotIn applies the NotIn predicate on the "model_id" field.
-func ModelIDNotIn(vs ...int) predicate.ModelProbe {
-	return predicate.ModelProbe(sql.FieldNotIn(FieldModelID, vs...))
+// ProbeKeyNotIn applies the NotIn predicate on the "probe_key" field.
+func ProbeKeyNotIn(vs ...string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldNotIn(FieldProbeKey, vs...))
+}
+
+// ProbeKeyGT applies the GT predicate on the "probe_key" field.
+func ProbeKeyGT(v string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldGT(FieldProbeKey, v))
+}
+
+// ProbeKeyGTE applies the GTE predicate on the "probe_key" field.
+func ProbeKeyGTE(v string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldGTE(FieldProbeKey, v))
+}
+
+// ProbeKeyLT applies the LT predicate on the "probe_key" field.
+func ProbeKeyLT(v string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldLT(FieldProbeKey, v))
+}
+
+// ProbeKeyLTE applies the LTE predicate on the "probe_key" field.
+func ProbeKeyLTE(v string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldLTE(FieldProbeKey, v))
+}
+
+// ProbeKeyContains applies the Contains predicate on the "probe_key" field.
+func ProbeKeyContains(v string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldContains(FieldProbeKey, v))
+}
+
+// ProbeKeyHasPrefix applies the HasPrefix predicate on the "probe_key" field.
+func ProbeKeyHasPrefix(v string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldHasPrefix(FieldProbeKey, v))
+}
+
+// ProbeKeyHasSuffix applies the HasSuffix predicate on the "probe_key" field.
+func ProbeKeyHasSuffix(v string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldHasSuffix(FieldProbeKey, v))
+}
+
+// ProbeKeyEqualFold applies the EqualFold predicate on the "probe_key" field.
+func ProbeKeyEqualFold(v string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldEqualFold(FieldProbeKey, v))
+}
+
+// ProbeKeyContainsFold applies the ContainsFold predicate on the "probe_key" field.
+func ProbeKeyContainsFold(v string) predicate.ModelProbe {
+	return predicate.ModelProbe(sql.FieldContainsFold(FieldProbeKey, v))
 }
 
 // TotalRequestCountEQ applies the EQ predicate on the "total_request_count" field.
@@ -321,29 +365,6 @@ func TimestampLT(v int64) predicate.ModelProbe {
 // TimestampLTE applies the LTE predicate on the "timestamp" field.
 func TimestampLTE(v int64) predicate.ModelProbe {
 	return predicate.ModelProbe(sql.FieldLTE(FieldTimestamp, v))
-}
-
-// HasModel applies the HasEdge predicate on the "model" edge.
-func HasModel() predicate.ModelProbe {
-	return predicate.ModelProbe(func(s *sql.Selector) {
-		step := sqlgraph.NewStep(
-			sqlgraph.From(Table, FieldID),
-			sqlgraph.Edge(sqlgraph.M2O, true, ModelTable, ModelColumn),
-		)
-		sqlgraph.HasNeighbors(s, step)
-	})
-}
-
-// HasModelWith applies the HasEdge predicate on the "model" edge with a given conditions (other predicates).
-func HasModelWith(preds ...predicate.Model) predicate.ModelProbe {
-	return predicate.ModelProbe(func(s *sql.Selector) {
-		step := newModelStep()
-		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
-			for _, p := range preds {
-				p(s)
-			}
-		})
-	})
 }
 
 // And groups predicates with the AND operator between them.

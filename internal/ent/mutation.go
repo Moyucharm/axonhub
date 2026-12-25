@@ -17156,30 +17156,27 @@ func (m *InvitationMutation) ResetEdge(name string) error {
 // ModelMutation represents an operation that mutates the Model nodes in the graph.
 type ModelMutation struct {
 	config
-	op                  Op
-	typ                 string
-	id                  *int
-	created_at          *time.Time
-	updated_at          *time.Time
-	deleted_at          *int
-	adddeleted_at       *int
-	developer           *string
-	model_id            *string
-	_type               *model.Type
-	name                *string
-	icon                *string
-	group               *string
-	model_card          **objects.ModelCard
-	settings            **objects.ModelSettings
-	status              *model.Status
-	remark              *string
-	clearedFields       map[string]struct{}
-	model_probes        map[int]struct{}
-	removedmodel_probes map[int]struct{}
-	clearedmodel_probes bool
-	done                bool
-	oldValue            func(context.Context) (*Model, error)
-	predicates          []predicate.Model
+	op            Op
+	typ           string
+	id            *int
+	created_at    *time.Time
+	updated_at    *time.Time
+	deleted_at    *int
+	adddeleted_at *int
+	developer     *string
+	model_id      *string
+	_type         *model.Type
+	name          *string
+	icon          *string
+	group         *string
+	model_card    **objects.ModelCard
+	settings      **objects.ModelSettings
+	status        *model.Status
+	remark        *string
+	clearedFields map[string]struct{}
+	done          bool
+	oldValue      func(context.Context) (*Model, error)
+	predicates    []predicate.Model
 }
 
 var _ ent.Mutation = (*ModelMutation)(nil)
@@ -17781,60 +17778,6 @@ func (m *ModelMutation) ResetRemark() {
 	delete(m.clearedFields, model.FieldRemark)
 }
 
-// AddModelProbeIDs adds the "model_probes" edge to the ModelProbe entity by ids.
-func (m *ModelMutation) AddModelProbeIDs(ids ...int) {
-	if m.model_probes == nil {
-		m.model_probes = make(map[int]struct{})
-	}
-	for i := range ids {
-		m.model_probes[ids[i]] = struct{}{}
-	}
-}
-
-// ClearModelProbes clears the "model_probes" edge to the ModelProbe entity.
-func (m *ModelMutation) ClearModelProbes() {
-	m.clearedmodel_probes = true
-}
-
-// ModelProbesCleared reports if the "model_probes" edge to the ModelProbe entity was cleared.
-func (m *ModelMutation) ModelProbesCleared() bool {
-	return m.clearedmodel_probes
-}
-
-// RemoveModelProbeIDs removes the "model_probes" edge to the ModelProbe entity by IDs.
-func (m *ModelMutation) RemoveModelProbeIDs(ids ...int) {
-	if m.removedmodel_probes == nil {
-		m.removedmodel_probes = make(map[int]struct{})
-	}
-	for i := range ids {
-		delete(m.model_probes, ids[i])
-		m.removedmodel_probes[ids[i]] = struct{}{}
-	}
-}
-
-// RemovedModelProbes returns the removed IDs of the "model_probes" edge to the ModelProbe entity.
-func (m *ModelMutation) RemovedModelProbesIDs() (ids []int) {
-	for id := range m.removedmodel_probes {
-		ids = append(ids, id)
-	}
-	return
-}
-
-// ModelProbesIDs returns the "model_probes" edge IDs in the mutation.
-func (m *ModelMutation) ModelProbesIDs() (ids []int) {
-	for id := range m.model_probes {
-		ids = append(ids, id)
-	}
-	return
-}
-
-// ResetModelProbes resets all changes to the "model_probes" edge.
-func (m *ModelMutation) ResetModelProbes() {
-	m.model_probes = nil
-	m.clearedmodel_probes = false
-	m.removedmodel_probes = nil
-}
-
 // Where appends a list predicates to the ModelMutation builder.
 func (m *ModelMutation) Where(ps ...predicate.Model) {
 	m.predicates = append(m.predicates, ps...)
@@ -18196,85 +18139,49 @@ func (m *ModelMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *ModelMutation) AddedEdges() []string {
-	edges := make([]string, 0, 1)
-	if m.model_probes != nil {
-		edges = append(edges, model.EdgeModelProbes)
-	}
+	edges := make([]string, 0, 0)
 	return edges
 }
 
 // AddedIDs returns all IDs (to other nodes) that were added for the given edge
 // name in this mutation.
 func (m *ModelMutation) AddedIDs(name string) []ent.Value {
-	switch name {
-	case model.EdgeModelProbes:
-		ids := make([]ent.Value, 0, len(m.model_probes))
-		for id := range m.model_probes {
-			ids = append(ids, id)
-		}
-		return ids
-	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *ModelMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 1)
-	if m.removedmodel_probes != nil {
-		edges = append(edges, model.EdgeModelProbes)
-	}
+	edges := make([]string, 0, 0)
 	return edges
 }
 
 // RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
 // the given name in this mutation.
 func (m *ModelMutation) RemovedIDs(name string) []ent.Value {
-	switch name {
-	case model.EdgeModelProbes:
-		ids := make([]ent.Value, 0, len(m.removedmodel_probes))
-		for id := range m.removedmodel_probes {
-			ids = append(ids, id)
-		}
-		return ids
-	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *ModelMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 1)
-	if m.clearedmodel_probes {
-		edges = append(edges, model.EdgeModelProbes)
-	}
+	edges := make([]string, 0, 0)
 	return edges
 }
 
 // EdgeCleared returns a boolean which indicates if the edge with the given name
 // was cleared in this mutation.
 func (m *ModelMutation) EdgeCleared(name string) bool {
-	switch name {
-	case model.EdgeModelProbes:
-		return m.clearedmodel_probes
-	}
 	return false
 }
 
 // ClearEdge clears the value of the edge with the given name. It returns an error
 // if that edge is not defined in the schema.
 func (m *ModelMutation) ClearEdge(name string) error {
-	switch name {
-	}
 	return fmt.Errorf("unknown Model unique edge %s", name)
 }
 
 // ResetEdge resets all changes to the edge with the given name in this mutation.
 // It returns an error if the edge is not defined in the schema.
 func (m *ModelMutation) ResetEdge(name string) error {
-	switch name {
-	case model.EdgeModelProbes:
-		m.ResetModelProbes()
-		return nil
-	}
 	return fmt.Errorf("unknown Model edge %s", name)
 }
 
@@ -18284,6 +18191,7 @@ type ModelProbeMutation struct {
 	op                            Op
 	typ                           string
 	id                            *int
+	probe_key                     *string
 	total_request_count           *int
 	addtotal_request_count        *int
 	success_request_count         *int
@@ -18295,8 +18203,6 @@ type ModelProbeMutation struct {
 	timestamp                     *int64
 	addtimestamp                  *int64
 	clearedFields                 map[string]struct{}
-	model                         *int
-	clearedmodel                  bool
 	done                          bool
 	oldValue                      func(context.Context) (*ModelProbe, error)
 	predicates                    []predicate.ModelProbe
@@ -18400,40 +18306,40 @@ func (m *ModelProbeMutation) IDs(ctx context.Context) ([]int, error) {
 	}
 }
 
-// SetModelID sets the "model_id" field.
-func (m *ModelProbeMutation) SetModelID(i int) {
-	m.model = &i
+// SetProbeKey sets the "probe_key" field.
+func (m *ModelProbeMutation) SetProbeKey(s string) {
+	m.probe_key = &s
 }
 
-// ModelID returns the value of the "model_id" field in the mutation.
-func (m *ModelProbeMutation) ModelID() (r int, exists bool) {
-	v := m.model
+// ProbeKey returns the value of the "probe_key" field in the mutation.
+func (m *ModelProbeMutation) ProbeKey() (r string, exists bool) {
+	v := m.probe_key
 	if v == nil {
 		return
 	}
 	return *v, true
 }
 
-// OldModelID returns the old "model_id" field's value of the ModelProbe entity.
+// OldProbeKey returns the old "probe_key" field's value of the ModelProbe entity.
 // If the ModelProbe object wasn't provided to the builder, the object is fetched from the database.
 // An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *ModelProbeMutation) OldModelID(ctx context.Context) (v int, err error) {
+func (m *ModelProbeMutation) OldProbeKey(ctx context.Context) (v string, err error) {
 	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldModelID is only allowed on UpdateOne operations")
+		return v, errors.New("OldProbeKey is only allowed on UpdateOne operations")
 	}
 	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldModelID requires an ID field in the mutation")
+		return v, errors.New("OldProbeKey requires an ID field in the mutation")
 	}
 	oldValue, err := m.oldValue(ctx)
 	if err != nil {
-		return v, fmt.Errorf("querying old value for OldModelID: %w", err)
+		return v, fmt.Errorf("querying old value for OldProbeKey: %w", err)
 	}
-	return oldValue.ModelID, nil
+	return oldValue.ProbeKey, nil
 }
 
-// ResetModelID resets all changes to the "model_id" field.
-func (m *ModelProbeMutation) ResetModelID() {
-	m.model = nil
+// ResetProbeKey resets all changes to the "probe_key" field.
+func (m *ModelProbeMutation) ResetProbeKey() {
+	m.probe_key = nil
 }
 
 // SetTotalRequestCount sets the "total_request_count" field.
@@ -18744,33 +18650,6 @@ func (m *ModelProbeMutation) ResetTimestamp() {
 	m.addtimestamp = nil
 }
 
-// ClearModel clears the "model" edge to the Model entity.
-func (m *ModelProbeMutation) ClearModel() {
-	m.clearedmodel = true
-	m.clearedFields[modelprobe.FieldModelID] = struct{}{}
-}
-
-// ModelCleared reports if the "model" edge to the Model entity was cleared.
-func (m *ModelProbeMutation) ModelCleared() bool {
-	return m.clearedmodel
-}
-
-// ModelIDs returns the "model" edge IDs in the mutation.
-// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
-// ModelID instead. It exists only for internal usage by the builders.
-func (m *ModelProbeMutation) ModelIDs() (ids []int) {
-	if id := m.model; id != nil {
-		ids = append(ids, *id)
-	}
-	return
-}
-
-// ResetModel resets all changes to the "model" edge.
-func (m *ModelProbeMutation) ResetModel() {
-	m.model = nil
-	m.clearedmodel = false
-}
-
 // Where appends a list predicates to the ModelProbeMutation builder.
 func (m *ModelProbeMutation) Where(ps ...predicate.ModelProbe) {
 	m.predicates = append(m.predicates, ps...)
@@ -18806,8 +18685,8 @@ func (m *ModelProbeMutation) Type() string {
 // AddedFields().
 func (m *ModelProbeMutation) Fields() []string {
 	fields := make([]string, 0, 6)
-	if m.model != nil {
-		fields = append(fields, modelprobe.FieldModelID)
+	if m.probe_key != nil {
+		fields = append(fields, modelprobe.FieldProbeKey)
 	}
 	if m.total_request_count != nil {
 		fields = append(fields, modelprobe.FieldTotalRequestCount)
@@ -18832,8 +18711,8 @@ func (m *ModelProbeMutation) Fields() []string {
 // schema.
 func (m *ModelProbeMutation) Field(name string) (ent.Value, bool) {
 	switch name {
-	case modelprobe.FieldModelID:
-		return m.ModelID()
+	case modelprobe.FieldProbeKey:
+		return m.ProbeKey()
 	case modelprobe.FieldTotalRequestCount:
 		return m.TotalRequestCount()
 	case modelprobe.FieldSuccessRequestCount:
@@ -18853,8 +18732,8 @@ func (m *ModelProbeMutation) Field(name string) (ent.Value, bool) {
 // database failed.
 func (m *ModelProbeMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
 	switch name {
-	case modelprobe.FieldModelID:
-		return m.OldModelID(ctx)
+	case modelprobe.FieldProbeKey:
+		return m.OldProbeKey(ctx)
 	case modelprobe.FieldTotalRequestCount:
 		return m.OldTotalRequestCount(ctx)
 	case modelprobe.FieldSuccessRequestCount:
@@ -18874,12 +18753,12 @@ func (m *ModelProbeMutation) OldField(ctx context.Context, name string) (ent.Val
 // type.
 func (m *ModelProbeMutation) SetField(name string, value ent.Value) error {
 	switch name {
-	case modelprobe.FieldModelID:
-		v, ok := value.(int)
+	case modelprobe.FieldProbeKey:
+		v, ok := value.(string)
 		if !ok {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
-		m.SetModelID(v)
+		m.SetProbeKey(v)
 		return nil
 	case modelprobe.FieldTotalRequestCount:
 		v, ok := value.(int)
@@ -19043,8 +18922,8 @@ func (m *ModelProbeMutation) ClearField(name string) error {
 // It returns an error if the field is not defined in the schema.
 func (m *ModelProbeMutation) ResetField(name string) error {
 	switch name {
-	case modelprobe.FieldModelID:
-		m.ResetModelID()
+	case modelprobe.FieldProbeKey:
+		m.ResetProbeKey()
 		return nil
 	case modelprobe.FieldTotalRequestCount:
 		m.ResetTotalRequestCount()
@@ -19067,28 +18946,19 @@ func (m *ModelProbeMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *ModelProbeMutation) AddedEdges() []string {
-	edges := make([]string, 0, 1)
-	if m.model != nil {
-		edges = append(edges, modelprobe.EdgeModel)
-	}
+	edges := make([]string, 0, 0)
 	return edges
 }
 
 // AddedIDs returns all IDs (to other nodes) that were added for the given edge
 // name in this mutation.
 func (m *ModelProbeMutation) AddedIDs(name string) []ent.Value {
-	switch name {
-	case modelprobe.EdgeModel:
-		if id := m.model; id != nil {
-			return []ent.Value{*id}
-		}
-	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *ModelProbeMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 1)
+	edges := make([]string, 0, 0)
 	return edges
 }
 
@@ -19100,42 +18970,25 @@ func (m *ModelProbeMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *ModelProbeMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 1)
-	if m.clearedmodel {
-		edges = append(edges, modelprobe.EdgeModel)
-	}
+	edges := make([]string, 0, 0)
 	return edges
 }
 
 // EdgeCleared returns a boolean which indicates if the edge with the given name
 // was cleared in this mutation.
 func (m *ModelProbeMutation) EdgeCleared(name string) bool {
-	switch name {
-	case modelprobe.EdgeModel:
-		return m.clearedmodel
-	}
 	return false
 }
 
 // ClearEdge clears the value of the edge with the given name. It returns an error
 // if that edge is not defined in the schema.
 func (m *ModelProbeMutation) ClearEdge(name string) error {
-	switch name {
-	case modelprobe.EdgeModel:
-		m.ClearModel()
-		return nil
-	}
 	return fmt.Errorf("unknown ModelProbe unique edge %s", name)
 }
 
 // ResetEdge resets all changes to the edge with the given name in this mutation.
 // It returns an error if the edge is not defined in the schema.
 func (m *ModelProbeMutation) ResetEdge(name string) error {
-	switch name {
-	case modelprobe.EdgeModel:
-		m.ResetModel()
-		return nil
-	}
 	return fmt.Errorf("unknown ModelProbe edge %s", name)
 }
 

@@ -144,10 +144,10 @@ func (r *mutationResolver) BulkDeleteModels(ctx context.Context, ids []*objects.
 	return true, nil
 }
 
-// UpdatePublicStatusModelOrder is the resolver for the updatePublicStatusModelOrder field.
-func (r *mutationResolver) UpdatePublicStatusModelOrder(ctx context.Context, modelIDs []string) (bool, error) {
+// UpdatePublicStatusSettings is the resolver for the updatePublicStatusSettings field.
+func (r *mutationResolver) UpdatePublicStatusSettings(ctx context.Context, input biz.UpdatePublicStatusSettingsInput) (*biz.PublicStatusSettings, error) {
 	if err := authz.RequireSystemUserScope(ctx, scopes.ScopeWriteChannels); err != nil {
-		return false, err
+		return nil, err
 	}
 
 	client := ent.FromContext(ctx)
@@ -155,45 +155,27 @@ func (r *mutationResolver) UpdatePublicStatusModelOrder(ctx context.Context, mod
 		client = r.client
 	}
 
-	ok, err := authz.RunAsHost(ctx, client, "update-public-status-model-order", func(hostCtx context.Context) (bool, error) {
-		if err := r.systemService.SetPublicStatusModelOrder(hostCtx, modelIDs); err != nil {
-			return false, fmt.Errorf("failed to update public status model order: %w", err)
+	return authz.RunAsHost(ctx, client, "update-public-status-settings", func(hostCtx context.Context) (*biz.PublicStatusSettings, error) {
+		if tx := ent.TxFromContext(ctx); tx != nil {
+			hostCtx = ent.NewTxContext(hostCtx, tx)
 		}
-		return true, nil
-	})
-	if err != nil {
-		return false, err
-	}
-
-	// Register after-commit SystemService cache invalidation on the original ctx (RunAsHost detaches tx context).
-	r.systemService.InvalidateSystemValueCaches(ctx, biz.SystemKeyPublicStatusModelOrder)
-	return ok, nil
-}
-
-// UpdatePublicStatusDefaultRange is the resolver for the updatePublicStatusDefaultRange field.
-func (r *mutationResolver) UpdatePublicStatusDefaultRange(ctx context.Context, rangeArg biz.PublicStatusRange) (bool, error) {
-	if err := authz.RequireSystemUserScope(ctx, scopes.ScopeWriteChannels); err != nil {
-		return false, err
-	}
-
-	client := ent.FromContext(ctx)
-	if client == nil {
-		client = r.client
-	}
-
-	ok, err := authz.RunAsHost(ctx, client, "update-public-status-default-range", func(hostCtx context.Context) (bool, error) {
-		if err := r.systemService.SetPublicStatusDefaultRange(hostCtx, rangeArg); err != nil {
-			return false, fmt.Errorf("failed to update public status default range: %w", err)
+		if input.DefaultRange != nil {
+			if err := r.systemService.SetPublicStatusDefaultRange(hostCtx, *input.DefaultRange); err != nil {
+				return nil, fmt.Errorf("failed to update public status default range: %w", err)
+			}
 		}
-		return true, nil
+		if input.ModelOrder != nil {
+			if err := r.systemService.SetPublicStatusModelOrder(hostCtx, input.ModelOrder); err != nil {
+				return nil, fmt.Errorf("failed to update public status model order: %w", err)
+			}
+		}
+		if input.Auto != nil {
+			if err := r.systemService.SetPublicStatusAutoConfig(hostCtx, *input.Auto); err != nil {
+				return nil, fmt.Errorf("failed to update public status auto config: %w", err)
+			}
+		}
+		return r.systemService.PublicStatusSettings(hostCtx)
 	})
-	if err != nil {
-		return false, err
-	}
-
-	// Register after-commit SystemService cache invalidation on the original ctx (RunAsHost detaches tx context).
-	r.systemService.InvalidateSystemValueCaches(ctx, biz.SystemKeyPublicStatusDefaultRange)
-	return ok, nil
 }
 
 // ApplyCatalogImport is the resolver for the applyCatalogImport field.
@@ -319,6 +301,25 @@ func (r *queryResolver) QueryModelChannelConnections(ctx context.Context, associ
 // QueryUnassociatedChannels is the resolver for the queryUnassociatedChannels field.
 func (r *queryResolver) QueryUnassociatedChannels(ctx context.Context) ([]*biz.UnassociatedChannel, error) {
 	return r.modelService.QueryUnassociatedChannels(ctx)
+}
+
+// PublicStatusSettings is the resolver for the publicStatusSettings field.
+func (r *queryResolver) PublicStatusSettings(ctx context.Context) (*biz.PublicStatusSettings, error) {
+	if err := authz.RequireSystemUserScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return nil, err
+	}
+
+	client := ent.FromContext(ctx)
+	if client == nil {
+		client = r.client
+	}
+
+	return authz.RunAsHost(ctx, client, "read-public-status-settings", func(hostCtx context.Context) (*biz.PublicStatusSettings, error) {
+		if tx := ent.TxFromContext(ctx); tx != nil {
+			hostCtx = ent.NewTxContext(hostCtx, tx)
+		}
+		return r.systemService.PublicStatusSettings(hostCtx)
+	})
 }
 
 // CatalogImportPreview is the resolver for the catalogImportPreview field.

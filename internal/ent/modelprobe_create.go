@@ -10,7 +10,6 @@ import (
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
-	"github.com/looplj/axonhub/internal/ent/model"
 	"github.com/looplj/axonhub/internal/ent/modelprobe"
 )
 
@@ -22,9 +21,9 @@ type ModelProbeCreate struct {
 	conflict []sql.ConflictOption
 }
 
-// SetModelID sets the "model_id" field.
-func (_c *ModelProbeCreate) SetModelID(v int) *ModelProbeCreate {
-	_c.mutation.SetModelID(v)
+// SetProbeKey sets the "probe_key" field.
+func (_c *ModelProbeCreate) SetProbeKey(v string) *ModelProbeCreate {
+	_c.mutation.SetProbeKey(v)
 	return _c
 }
 
@@ -74,11 +73,6 @@ func (_c *ModelProbeCreate) SetTimestamp(v int64) *ModelProbeCreate {
 	return _c
 }
 
-// SetModel sets the "model" edge to the Model entity.
-func (_c *ModelProbeCreate) SetModel(v *Model) *ModelProbeCreate {
-	return _c.SetModelID(v.ID)
-}
-
 // Mutation returns the ModelProbeMutation object of the builder.
 func (_c *ModelProbeCreate) Mutation() *ModelProbeMutation {
 	return _c.mutation
@@ -113,8 +107,13 @@ func (_c *ModelProbeCreate) ExecX(ctx context.Context) {
 
 // check runs all checks and user-defined validators on the builder.
 func (_c *ModelProbeCreate) check() error {
-	if _, ok := _c.mutation.ModelID(); !ok {
-		return &ValidationError{Name: "model_id", err: errors.New(`ent: missing required field "ModelProbe.model_id"`)}
+	if _, ok := _c.mutation.ProbeKey(); !ok {
+		return &ValidationError{Name: "probe_key", err: errors.New(`ent: missing required field "ModelProbe.probe_key"`)}
+	}
+	if v, ok := _c.mutation.ProbeKey(); ok {
+		if err := modelprobe.ProbeKeyValidator(v); err != nil {
+			return &ValidationError{Name: "probe_key", err: fmt.Errorf(`ent: validator failed for field "ModelProbe.probe_key": %w`, err)}
+		}
 	}
 	if _, ok := _c.mutation.TotalRequestCount(); !ok {
 		return &ValidationError{Name: "total_request_count", err: errors.New(`ent: missing required field "ModelProbe.total_request_count"`)}
@@ -124,9 +123,6 @@ func (_c *ModelProbeCreate) check() error {
 	}
 	if _, ok := _c.mutation.Timestamp(); !ok {
 		return &ValidationError{Name: "timestamp", err: errors.New(`ent: missing required field "ModelProbe.timestamp"`)}
-	}
-	if len(_c.mutation.ModelIDs()) == 0 {
-		return &ValidationError{Name: "model", err: errors.New(`ent: missing required edge "ModelProbe.model"`)}
 	}
 	return nil
 }
@@ -155,6 +151,10 @@ func (_c *ModelProbeCreate) createSpec() (*ModelProbe, *sqlgraph.CreateSpec) {
 		_spec = sqlgraph.NewCreateSpec(modelprobe.Table, sqlgraph.NewFieldSpec(modelprobe.FieldID, field.TypeInt))
 	)
 	_spec.OnConflict = _c.conflict
+	if value, ok := _c.mutation.ProbeKey(); ok {
+		_spec.SetField(modelprobe.FieldProbeKey, field.TypeString, value)
+		_node.ProbeKey = value
+	}
 	if value, ok := _c.mutation.TotalRequestCount(); ok {
 		_spec.SetField(modelprobe.FieldTotalRequestCount, field.TypeInt, value)
 		_node.TotalRequestCount = value
@@ -175,23 +175,6 @@ func (_c *ModelProbeCreate) createSpec() (*ModelProbe, *sqlgraph.CreateSpec) {
 		_spec.SetField(modelprobe.FieldTimestamp, field.TypeInt64, value)
 		_node.Timestamp = value
 	}
-	if nodes := _c.mutation.ModelIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   modelprobe.ModelTable,
-			Columns: []string{modelprobe.ModelColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(model.FieldID, field.TypeInt),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_node.ModelID = nodes[0]
-		_spec.Edges = append(_spec.Edges, edge)
-	}
 	return _node, _spec
 }
 
@@ -199,7 +182,7 @@ func (_c *ModelProbeCreate) createSpec() (*ModelProbe, *sqlgraph.CreateSpec) {
 // of the `INSERT` statement. For example:
 //
 //	client.ModelProbe.Create().
-//		SetModelID(v).
+//		SetProbeKey(v).
 //		OnConflict(
 //			// Update the row with the new values
 //			// the was proposed for insertion.
@@ -208,7 +191,7 @@ func (_c *ModelProbeCreate) createSpec() (*ModelProbe, *sqlgraph.CreateSpec) {
 //		// Override some of the fields with custom
 //		// update values.
 //		Update(func(u *ent.ModelProbeUpsert) {
-//			SetModelID(v+v).
+//			SetProbeKey(v+v).
 //		}).
 //		Exec(ctx)
 func (_c *ModelProbeCreate) OnConflict(opts ...sql.ConflictOption) *ModelProbeUpsertOne {
@@ -339,8 +322,8 @@ func (u *ModelProbeUpsert) ClearAvgTimeToFirstTokenMs() *ModelProbeUpsert {
 func (u *ModelProbeUpsertOne) UpdateNewValues() *ModelProbeUpsertOne {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWithNewValues())
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
-		if _, exists := u.create.mutation.ModelID(); exists {
-			s.SetIgnore(modelprobe.FieldModelID)
+		if _, exists := u.create.mutation.ProbeKey(); exists {
+			s.SetIgnore(modelprobe.FieldProbeKey)
 		}
 		if _, exists := u.create.mutation.Timestamp(); exists {
 			s.SetIgnore(modelprobe.FieldTimestamp)
@@ -608,7 +591,7 @@ func (_c *ModelProbeCreateBulk) ExecX(ctx context.Context) {
 //		// Override some of the fields with custom
 //		// update values.
 //		Update(func(u *ent.ModelProbeUpsert) {
-//			SetModelID(v+v).
+//			SetProbeKey(v+v).
 //		}).
 //		Exec(ctx)
 func (_c *ModelProbeCreateBulk) OnConflict(opts ...sql.ConflictOption) *ModelProbeUpsertBulk {
@@ -649,8 +632,8 @@ func (u *ModelProbeUpsertBulk) UpdateNewValues() *ModelProbeUpsertBulk {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWithNewValues())
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
 		for _, b := range u.create.builders {
-			if _, exists := b.mutation.ModelID(); exists {
-				s.SetIgnore(modelprobe.FieldModelID)
+			if _, exists := b.mutation.ProbeKey(); exists {
+				s.SetIgnore(modelprobe.FieldProbeKey)
 			}
 			if _, exists := b.mutation.Timestamp(); exists {
 				s.SetIgnore(modelprobe.FieldTimestamp)

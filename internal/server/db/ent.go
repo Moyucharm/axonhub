@@ -75,6 +75,9 @@ func NewEntClient(cfg Config) *ent.Client {
 		if err := migrateLegacyChannelTypes(migrationCtx, dbDialect, masterDB); err != nil {
 			panic(err)
 		}
+		if err := migrateLegacyModelProbes(migrationCtx, dbDialect, masterDB); err != nil {
+			panic(err)
+		}
 
 		err = client.Schema.Create(
 			migrationCtx,

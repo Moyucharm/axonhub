@@ -11,11 +11,15 @@ import {
 } from './session.ts';
 import {
   PUBLIC_STATUS_RANGES,
+  autoConfigsEqual,
   classifyProbePoint,
   compareDefaultPublicModelOrder,
   cyclePublicStatusSort,
+  filterVisibleDraftModels,
   formatProbeBucketRange,
+  graphQLEnumToPublicStatusRange,
   publicStatusRangeToGraphQLEnum,
+  reorderVisibleDraftModels,
   sortPublicModelEntries,
   summarizeModelAvailability,
 } from './summary.ts';
@@ -178,10 +182,76 @@ test('cyclePublicStatusSort and sortPublicModelEntries handle 3-state cycling an
   );
 });
 
-test('publicStatusRangeToGraphQLEnum maps every supported display range', () => {
+test('publicStatusRangeToGraphQLEnum and graphQLEnumToPublicStatusRange round-trip every range', () => {
+  const enums = PUBLIC_STATUS_RANGES.map((r) => publicStatusRangeToGraphQLEnum(r));
+  assert.deepEqual(enums, ['ONE_HOUR', 'SIX_HOURS', 'TWELVE_HOURS', 'TWENTY_FOUR_HOURS', 'THREE_DAYS']);
   assert.deepEqual(
-    PUBLIC_STATUS_RANGES.map((r) => publicStatusRangeToGraphQLEnum(r)),
-    ['ONE_HOUR', 'SIX_HOURS', 'TWELVE_HOURS', 'TWENTY_FOUR_HOURS', 'THREE_DAYS']
+    enums.map((e) => graphQLEnumToPublicStatusRange(e)),
+    [...PUBLIC_STATUS_RANGES]
+  );
+  assert.equal(graphQLEnumToPublicStatusRange('UNKNOWN'), '6h');
+});
+
+test('autoConfigsEqual compares auto discovery settings accurately', () => {
+  const base = {
+    enabled: true,
+    maxModels: 10,
+    minRequests: 5,
+    excludedModels: ['m-a'],
+    aliasRedirects: [{ from: 'sonnet-4.6', to: 'claude-sonnet-4-6' }],
+  };
+  assert.equal(autoConfigsEqual(base, { ...base, excludedModels: ['m-a'], aliasRedirects: [{ from: 'sonnet-4.6', to: 'claude-sonnet-4-6' }] }), true);
+  assert.equal(autoConfigsEqual(base, { ...base, enabled: false }), false);
+  assert.equal(autoConfigsEqual(base, { ...base, maxModels: 12 }), false);
+  assert.equal(autoConfigsEqual(base, { ...base, excludedModels: [] }), false);
+  assert.equal(autoConfigsEqual(base, { ...base, aliasRedirects: [{ from: 'sonnet-4.6', to: 'other' }] }), false);
+});
+
+test('compareDefaultPublicModelOrder sorts cards before auto models and matches backend order', () => {
+  const mixed = [
+    { modelId: 'gpt-5.6-sol', name: 'GPT-5.6 Sol', developer: 'openai', icon: 'OpenAI', type: 'chat', source: 'auto', points: [] },
+    { modelId: 'claude-99-nova', name: 'claude-99-nova', developer: 'anthropic', icon: 'Claude', type: 'chat', source: 'auto', points: [] },
+    { modelId: 'gpt-card', name: 'GPT Card', developer: 'openai', icon: 'OpenAI', type: 'chat', source: 'card', points: [] },
+    { modelId: 'claude-card', name: 'Claude Card', developer: 'anthropic', icon: 'Claude', type: 'chat', source: 'card', points: [] },
+  ];
+
+  assert.deepEqual(
+    [...mixed].sort(compareDefaultPublicModelOrder).map((m) => m.modelId),
+    ['claude-card', 'gpt-card', 'claude-99-nova', 'gpt-5.6-sol']
+  );
+});
+
+test('filterVisibleDraftModels and reorderVisibleDraftModels support non-destructive hide/merge and undo', () => {
+  const items = [
+    { modelId: 'card-1', name: 'Card 1', developer: 'anthropic', icon: 'Claude', type: 'chat', source: 'card', points: [] },
+    { modelId: 'auto-a', name: 'Auto A', developer: 'openai', icon: 'OpenAI', type: 'chat', source: 'auto', points: [] },
+    { modelId: 'auto-b', name: 'Auto B', developer: 'openai', icon: 'OpenAI', type: 'chat', source: 'auto', points: [] },
+    { modelId: 'auto-c', name: 'Auto C', developer: 'google', icon: 'Gemini', type: 'chat', source: 'auto', points: [] },
+  ];
+
+  // Hide auto-b and merge auto-a -> card-1 without deleting from source items.
+  const autoDraft = {
+    excludedModels: ['auto-b'],
+    aliasRedirects: [{ from: 'auto-a', to: 'card-1' }],
+  };
+  const visible = filterVisibleDraftModels(items, autoDraft);
+  assert.deepEqual(
+    visible.map((m) => m.modelId),
+    ['card-1', 'auto-c']
+  );
+
+  // Reorder visible models (auto-c before card-1) while keeping hidden slots intact.
+  const reordered = reorderVisibleDraftModels(items, ['auto-c', 'card-1']);
+  assert.deepEqual(
+    reordered.map((m) => m.modelId),
+    ['auto-c', 'auto-a', 'auto-b', 'card-1']
+  );
+
+  // Undoing hide/merge immediately restores auto-a and auto-b in place without losing them.
+  const afterUndo = filterVisibleDraftModels(reordered, { excludedModels: [], aliasRedirects: [] });
+  assert.deepEqual(
+    afterUndo.map((m) => m.modelId),
+    ['auto-c', 'auto-a', 'auto-b', 'card-1']
   );
 });
 

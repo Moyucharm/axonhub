@@ -1,7 +1,9 @@
-// 职责: 按固定 5 分钟粒度被动聚合开启公开检测的模型卡可用性，并按展示窗口实时合并返回脱敏状态。
+// 职责: 按固定 5 分钟粒度被动聚合公开模型可用性（统一支持模型卡与自动发现高频模型），并按展示窗口实时合并返回脱敏状态。
 // 关联文件:
 //   internal/ent/schema/model_probe.go
+//   internal/server/biz/model_probe_resolver.go
 //   internal/server/biz/system.go
+//   internal/server/biz/catalog.go
 //   internal/server/biz/model_association_matcher.go
 //   internal/server/biz/model_settings_inheritance.go
 //   internal/server/api/public_status.go
@@ -10,9 +12,10 @@
 //   .agents/rules/go-general.md
 // 注意事项:
 //   完全独立于渠道探测设置（ChannelSetting.Probe），固定按 5 分钟 UTC 边界落库，查询时按 1h/6h/12h/24h/3d 实时聚合展示。
+//   单表统一使用 probe_key（card:<model_db_id> 与 auto:<normalized_model_id>），避免双轨采集与迁移复杂度。
 //   仅统计 source='api' 且 status IN ('completed','failed') 的最终请求，忽略 test、playground 与 canceled。
-//   采用两级归因：显式命中启用模型卡时独占归属该模型卡；未命中任何模型卡的别名回退请求再按模型卡展开路由归属。
-//   每次定时调度同时重算上一窗口并以 (model_id, timestamp) upsert 更新，补齐跨窗口才进入终态的慢请求与重试请求。
+//   显式关闭公开展示的启用模型卡不会被自动模式重新拉回状态页；aliasRedirects 在查询时实时加总历史分片且可无损撤销。
+//   每次定时调度同时重算上一窗口并以 (probe_key, timestamp) upsert 更新，补齐跨窗口才进入终态的慢请求与重试请求。
 //   展开路由时包含非 archived 的 disabled/冷却渠道，避免刚自动禁用的渠道在窗口内的失败记录丢失。
 package biz
 
@@ -66,14 +69,23 @@ type ModelProbePoint struct {
 	AvgTimeToFirstTokenMs *float64 `json:"avgTimeToFirstTokenMs,omitempty"`
 }
 
-// PublicModelAvailability represents the sanitized availability time-series of one public model card.
+// PublicModelAvailabilitySource identifies whether a status row comes from a configured model card or auto discovery.
+type PublicModelAvailabilitySource string
+
+const (
+	PublicModelSourceCard PublicModelAvailabilitySource = "card"
+	PublicModelSourceAuto PublicModelAvailabilitySource = "auto"
+)
+
+// PublicModelAvailability represents the sanitized availability time-series of one public status model row.
 type PublicModelAvailability struct {
-	ModelID   string             `json:"modelId"`
-	Name      string             `json:"name"`
-	Developer string             `json:"developer"`
-	Icon      string             `json:"icon"`
-	Type      string             `json:"type"`
-	Points    []*ModelProbePoint `json:"points"`
+	ModelID   string                        `json:"modelId"`
+	Name      string                        `json:"name"`
+	Developer string                        `json:"developer"`
+	Icon      string                        `json:"icon"`
+	Type      string                        `json:"type"`
+	Source    PublicModelAvailabilitySource `json:"source"`
+	Points    []*ModelProbePoint            `json:"points"`
 }
 
 // PublicModelStatusResponse is the payload returned by the unauthenticated status endpoint.
@@ -96,8 +108,9 @@ type cachedPublicStatusEntry struct {
 type ModelProbeServiceParams struct {
 	fx.In
 
-	Ent           *ent.Client
-	SystemService *SystemService
+	Ent            *ent.Client
+	SystemService  *SystemService
+	CatalogService *CatalogService `optional:"true"`
 }
 
 // ModelProbeService aggregates model-level availability metrics and serves sanitized public status.
@@ -105,15 +118,17 @@ type ModelProbeService struct {
 	*AbstractService
 
 	SystemService     *SystemService
+	CatalogService    *CatalogService
+	metaCache         autoModelMetaCache
 	mu                sync.Mutex
 	running           bool
 	lastExecutionTime time.Time
 
-	cacheMu      sync.RWMutex
-	cacheGen     uint64
-	cachedByKey  map[PublicStatusRange]cachedPublicStatusEntry
-	cacheTTL     time.Duration
-	loadGroup    singleflight.Group
+	cacheMu     sync.RWMutex
+	cacheGen    uint64
+	cachedByKey map[PublicStatusRange]cachedPublicStatusEntry
+	cacheTTL    time.Duration
+	loadGroup   singleflight.Group
 }
 
 // NewModelProbeService creates a new ModelProbeService and registers after-commit invalidation hooks.
@@ -122,9 +137,10 @@ func NewModelProbeService(params ModelProbeServiceParams) *ModelProbeService {
 		AbstractService: &AbstractService{
 			db: params.Ent,
 		},
-		SystemService: params.SystemService,
-		cachedByKey:   make(map[PublicStatusRange]cachedPublicStatusEntry),
-		cacheTTL:      defaultPublicStatusCacheTTL,
+		SystemService:  params.SystemService,
+		CatalogService: params.CatalogService,
+		cachedByKey:    make(map[PublicStatusRange]cachedPublicStatusEntry),
+		cacheTTL:       defaultPublicStatusCacheTTL,
 	}
 
 	svc.registerCacheInvalidationHooks(params.Ent)
@@ -166,7 +182,8 @@ func (svc *ModelProbeService) registerCacheInvalidationHooks(client *ent.Client)
 					key != SystemKeyBrandName &&
 					key != SystemKeyModelSettings &&
 					key != SystemKeyPublicStatusModelOrder &&
-					key != SystemKeyPublicStatusDefaultRange {
+					key != SystemKeyPublicStatusDefaultRange &&
+					key != SystemKeyPublicStatusAutoConfig {
 					return value, nil
 				}
 				if tx, txErr := m.Tx(); txErr == nil {
@@ -276,8 +293,10 @@ type modelProbeExecutionRow struct {
 type publicModelRouteIndex struct {
 	enabledModelsByModelID map[string]*ent.Model
 	publicModelIDSet       map[int]struct{}
-	routeToPublicModels    map[ChannelModelKey][]int
+	enabledCardNormIDs     map[string]struct{}
+	routeToEnabledModels   map[ChannelModelKey][]int
 	fallbackAliasToModels  map[string][]int
+	knownChannelAutoIDs    map[string]struct{}
 }
 
 func buildPublicModelRouteIndex(
@@ -289,21 +308,28 @@ func buildPublicModelRouteIndex(
 	idx := &publicModelRouteIndex{
 		enabledModelsByModelID: make(map[string]*ent.Model, len(enabledModels)),
 		publicModelIDSet:       make(map[int]struct{}, len(publicModels)),
-		routeToPublicModels:    make(map[ChannelModelKey][]int),
+		enabledCardNormIDs:     make(map[string]struct{}, len(enabledModels)),
+		routeToEnabledModels:   make(map[ChannelModelKey][]int),
 		fallbackAliasToModels:  make(map[string][]int),
-	}
-
-	for _, m := range enabledModels {
-		if m != nil && m.ModelID != "" {
-			idx.enabledModelsByModelID[m.ModelID] = m
-		}
+		knownChannelAutoIDs:    buildKnownChannelAutoModelIDs(channels),
 	}
 
 	for _, m := range publicModels {
+		if m != nil {
+			idx.publicModelIDSet[m.ID] = struct{}{}
+		}
+	}
+
+	for _, m := range enabledModels {
 		if m == nil {
 			continue
 		}
-		idx.publicModelIDSet[m.ID] = struct{}{}
+		if m.ModelID != "" {
+			idx.enabledModelsByModelID[m.ModelID] = m
+		}
+		if norm := NormalizeAutoModelID(m.ModelID); norm != "" {
+			idx.enabledCardNormIDs[norm] = struct{}{}
+		}
 
 		associations := EffectiveModelAssociations(systemModelSettings, m)
 		connections := MatchConnections(associations, channels)
@@ -320,7 +346,7 @@ func buildPublicModelRouteIndex(
 				return
 			}
 			routeSeen[key] = struct{}{}
-			idx.routeToPublicModels[key] = append(idx.routeToPublicModels[key], m.ID)
+			idx.routeToEnabledModels[key] = append(idx.routeToEnabledModels[key], m.ID)
 		}
 
 		addFallbackAlias := func(alias string) {
@@ -356,7 +382,7 @@ func buildPublicModelRouteIndex(
 	return idx
 }
 
-func (idx *publicModelRouteIndex) attributeRequest(req *modelProbeRequestRow, execs []modelProbeExecutionRow) []int {
+func (idx *publicModelRouteIndex) attributeRequest(req *modelProbeRequestRow, execs []modelProbeExecutionRow, autoEnabled bool) []string {
 	if req == nil {
 		return nil
 	}
@@ -364,16 +390,16 @@ func (idx *publicModelRouteIndex) attributeRequest(req *modelProbeRequestRow, ex
 	// Tier 1: explicit hit on an enabled model card owns this request exclusively.
 	if directModel, ok := idx.enabledModelsByModelID[req.modelID]; ok {
 		if _, isPublic := idx.publicModelIDSet[directModel.ID]; isPublic {
-			return []int{directModel.ID}
+			return []string{modelCardProbeKey(directModel.ID)}
 		}
 		return nil
 	}
 
-	// Tier 2: direct alias fallback requests not matching any enabled model card.
-	matched := make(map[int]struct{})
+	// Tier 2: direct alias fallback requests matching any enabled model card's routes or aliases.
+	matchedCards := make(map[int]struct{})
 	addModels := func(ids []int) {
 		for _, id := range ids {
-			matched[id] = struct{}{}
+			matchedCards[id] = struct{}{}
 		}
 	}
 
@@ -387,12 +413,12 @@ func (idx *publicModelRouteIndex) attributeRequest(req *modelProbeRequestRow, ex
 				}
 				if exec.status == "completed" || (req.channelID > 0 && exec.channelID == req.channelID) {
 					matchedCompletedExec = true
-					addModels(idx.routeToPublicModels[ChannelModelKey{ChannelID: exec.channelID, ModelID: exec.modelID}])
-					addModels(idx.routeToPublicModels[ChannelModelKey{ChannelID: exec.channelID, ModelID: req.modelID}])
+					addModels(idx.routeToEnabledModels[ChannelModelKey{ChannelID: exec.channelID, ModelID: exec.modelID}])
+					addModels(idx.routeToEnabledModels[ChannelModelKey{ChannelID: exec.channelID, ModelID: req.modelID}])
 				}
 			}
 			if !matchedCompletedExec && req.channelID > 0 {
-				addModels(idx.routeToPublicModels[ChannelModelKey{ChannelID: req.channelID, ModelID: req.modelID}])
+				addModels(idx.routeToEnabledModels[ChannelModelKey{ChannelID: req.channelID, ModelID: req.modelID}])
 			}
 		} else {
 			// For failed alias requests, any attempted channel route that belongs to a model card counts once.
@@ -400,27 +426,48 @@ func (idx *publicModelRouteIndex) attributeRequest(req *modelProbeRequestRow, ex
 				if exec.channelID <= 0 {
 					continue
 				}
-				addModels(idx.routeToPublicModels[ChannelModelKey{ChannelID: exec.channelID, ModelID: exec.modelID}])
-				addModels(idx.routeToPublicModels[ChannelModelKey{ChannelID: exec.channelID, ModelID: req.modelID}])
+				addModels(idx.routeToEnabledModels[ChannelModelKey{ChannelID: exec.channelID, ModelID: exec.modelID}])
+				addModels(idx.routeToEnabledModels[ChannelModelKey{ChannelID: exec.channelID, ModelID: req.modelID}])
 			}
 		}
 	} else if req.channelID > 0 {
-		addModels(idx.routeToPublicModels[ChannelModelKey{ChannelID: req.channelID, ModelID: req.modelID}])
+		addModels(idx.routeToEnabledModels[ChannelModelKey{ChannelID: req.channelID, ModelID: req.modelID}])
 	} else {
 		// Failed before any execution attempt (e.g. all candidate channels were cooling down).
 		addModels(idx.fallbackAliasToModels[req.modelID])
 	}
 
-	if len(matched) == 0 {
+	if len(matchedCards) > 0 {
+		keys := make([]string, 0, len(matchedCards))
+		for id := range matchedCards {
+			if _, isPublic := idx.publicModelIDSet[id]; isPublic {
+				keys = append(keys, modelCardProbeKey(id))
+			}
+		}
+		if len(keys) == 0 {
+			// Explicitly owned by non-public model card(s); never resurrect via auto discovery.
+			return nil
+		}
+		slices.Sort(keys)
+		return keys
+	}
+
+	// Tier 3: auto-discovery for unmatched requests when enabled.
+	if !autoEnabled {
 		return nil
 	}
 
-	ids := make([]int, 0, len(matched))
-	for id := range matched {
-		ids = append(ids, id)
+	normID := resolveAutoModelID(req, idx.knownChannelAutoIDs)
+	if normID == "" {
+		return nil
 	}
-	slices.Sort(ids)
-	return ids
+	if _, ownedByCard := idx.enabledCardNormIDs[normID]; ownedByCard {
+		return nil
+	}
+	if key, ok := autoModelProbeKey(normID); ok {
+		return []string{key}
+	}
+	return nil
 }
 
 func (svc *ModelProbeService) runProbe(ctx context.Context) {
@@ -495,11 +542,13 @@ func (svc *ModelProbeService) collectWindow(ctx context.Context, startTime, endT
 		return fmt.Errorf("query enabled models: %w", err)
 	}
 
+	autoConfig := svc.SystemService.PublicStatusAutoConfigOrDefault(ctx)
+
 	publicModels := lo.Filter(enabledModels, func(m *ent.Model, _ int) bool {
 		return m != nil && m.Settings.IsPublicAvailabilityEnabled()
 	})
-	if len(publicModels) == 0 {
-		log.Debug(ctx, "No public models enabled for availability probing")
+	if len(publicModels) == 0 && !autoConfig.Enabled {
+		log.Debug(ctx, "No public models or auto discovery enabled for availability probing")
 		return nil
 	}
 
@@ -531,27 +580,30 @@ func (svc *ModelProbeService) collectWindow(ctx context.Context, startTime, endT
 		return nil
 	}
 
-	unmatchedIDs := make([]int, 0)
-	for i := range requestRows {
-		if _, isDirectModel := routeIndex.enabledModelsByModelID[requestRows[i].modelID]; !isDirectModel {
-			unmatchedIDs = append(unmatchedIDs, requestRows[i].id)
+	var execsByRequestID map[int][]modelProbeExecutionRow
+	if len(routeIndex.routeToEnabledModels) > 0 {
+		unmatchedIDs := make([]int, 0)
+		for i := range requestRows {
+			if _, isDirectModel := routeIndex.enabledModelsByModelID[requestRows[i].modelID]; !isDirectModel {
+				unmatchedIDs = append(unmatchedIDs, requestRows[i].id)
+			}
+		}
+
+		execsByRequestID, err = svc.queryRequestExecutions(ctx, unmatchedIDs)
+		if err != nil {
+			return err
 		}
 	}
 
-	execsByRequestID, err := svc.queryRequestExecutions(ctx, unmatchedIDs)
-	if err != nil {
-		return err
-	}
-
-	accumulators := make(map[int]*modelProbeAccumulator, len(publicModels))
+	accumulators := make(map[string]*modelProbeAccumulator, len(publicModels))
 	for i := range requestRows {
 		req := &requestRows[i]
-		targetModelIDs := routeIndex.attributeRequest(req, execsByRequestID[req.id])
-		for _, modelDBID := range targetModelIDs {
-			acc := accumulators[modelDBID]
+		targetKeys := routeIndex.attributeRequest(req, execsByRequestID[req.id], autoConfig.Enabled)
+		for _, probeKey := range targetKeys {
+			acc := accumulators[probeKey]
 			if acc == nil {
 				acc = &modelProbeAccumulator{}
-				accumulators[modelDBID] = acc
+				accumulators[probeKey] = acc
 			}
 			acc.add(req)
 		}
@@ -564,15 +616,16 @@ func (svc *ModelProbeService) collectWindow(ctx context.Context, startTime, endT
 		return nil
 	}
 
-	probes := make([]*ent.ModelProbeCreate, 0, len(accumulators))
-	for _, m := range publicModels {
-		acc := accumulators[m.ID]
+	selectedKeys := selectProbeKeysForUpsert(accumulators, autoConfig.AliasRedirects)
+	probes := make([]*ent.ModelProbeCreate, 0, len(selectedKeys))
+	for _, probeKey := range selectedKeys {
+		acc := accumulators[probeKey]
 		if acc == nil || acc.total == 0 {
 			continue
 		}
 		stats := acc.toStats()
 		probes = append(probes, svc.db.ModelProbe.Create().
-			SetModelID(m.ID).
+			SetProbeKey(probeKey).
 			SetTotalRequestCount(stats.total).
 			SetSuccessRequestCount(stats.success).
 			SetNillableAvgTokensPerSecond(stats.avgTokensPerSecond).
@@ -586,7 +639,7 @@ func (svc *ModelProbeService) collectWindow(ctx context.Context, startTime, endT
 	}
 
 	err = svc.db.ModelProbe.CreateBulk(probes...).
-		OnConflictColumns(modelprobe.FieldModelID, modelprobe.FieldTimestamp).
+		OnConflictColumns(modelprobe.FieldProbeKey, modelprobe.FieldTimestamp).
 		UpdateNewValues().
 		Exec(ctx)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -600,6 +653,56 @@ func (svc *ModelProbeService) collectWindow(ctx context.Context, startTime, endT
 		log.Int64("timestamp", timestamp),
 	)
 	return nil
+}
+
+// selectProbeKeysForUpsert keeps every model card probe key and caps auto-discovered keys per window
+// (preserving any explicitly redirected source keys) to protect table cardinality.
+func selectProbeKeysForUpsert(accumulators map[string]*modelProbeAccumulator, redirects []PublicStatusAliasRedirect) []string {
+	redirectSources := make(map[string]struct{}, len(redirects))
+	for _, r := range redirects {
+		if key, ok := autoModelProbeKey(NormalizeAutoModelID(r.From)); ok {
+			redirectSources[key] = struct{}{}
+		}
+	}
+
+	cardKeys := make([]string, 0)
+	priorityAutoKeys := make([]string, 0)
+	regularAutoKeys := make([]string, 0)
+
+	for key, acc := range accumulators {
+		if acc == nil || acc.total == 0 {
+			continue
+		}
+		if _, isCard := parseModelCardProbeKey(key); isCard {
+			cardKeys = append(cardKeys, key)
+			continue
+		}
+		if _, isPriority := redirectSources[key]; isPriority {
+			priorityAutoKeys = append(priorityAutoKeys, key)
+			continue
+		}
+		regularAutoKeys = append(regularAutoKeys, key)
+	}
+
+	slices.Sort(cardKeys)
+	slices.Sort(priorityAutoKeys)
+	slices.SortFunc(regularAutoKeys, func(a, b string) int {
+		if diff := accumulators[b].total - accumulators[a].total; diff != 0 {
+			return diff
+		}
+		return strings.Compare(a, b)
+	})
+
+	remainingAutoSlots := max(maxAutoProbeKeysPerWindow-len(priorityAutoKeys), 0)
+	if len(regularAutoKeys) > remainingAutoSlots {
+		regularAutoKeys = regularAutoKeys[:remainingAutoSlots]
+	}
+
+	result := make([]string, 0, len(cardKeys)+len(priorityAutoKeys)+len(regularAutoKeys))
+	result = append(result, cardKeys...)
+	result = append(result, priorityAutoKeys...)
+	result = append(result, regularAutoKeys...)
+	return result
 }
 
 func (svc *ModelProbeService) queryWindowRequests(ctx context.Context, startUTC, endUTC time.Time) ([]modelProbeRequestRow, error) {
@@ -916,14 +1019,42 @@ func (svc *ModelProbeService) loadPublicModelStatus(ctx context.Context, now tim
 		return nil, fmt.Errorf("query enabled models: %w", err)
 	}
 
-	publicModels := lo.Filter(enabledModels, func(m *ent.Model, _ int) bool {
-		return m != nil && m.Settings.IsPublicAvailabilityEnabled()
-	})
+	autoConfig := svc.SystemService.PublicStatusAutoConfigOrDefault(ctx)
+	customOrder := svc.SystemService.PublicStatusModelOrderOrDefault(ctx)
 
-	sortPublicModels(publicModels, svc.SystemService.PublicStatusModelOrderOrDefault(ctx))
+	publicModels := make([]*ent.Model, 0, len(enabledModels))
+	publicCardByExactID := make(map[string]*ent.Model)
+	publicCardByNormID := make(map[string]*ent.Model)
+	hiddenCardByExactID := make(map[string]struct{})
+	hiddenCardByNormID := make(map[string]struct{})
+
+	for _, m := range enabledModels {
+		if m == nil {
+			continue
+		}
+		normID := NormalizeAutoModelID(m.ModelID)
+		if m.Settings.IsPublicAvailabilityEnabled() {
+			publicModels = append(publicModels, m)
+			if m.ModelID != "" {
+				publicCardByExactID[m.ModelID] = m
+			}
+			if normID != "" {
+				if _, exists := publicCardByNormID[normID]; !exists {
+					publicCardByNormID[normID] = m
+				}
+			}
+		} else {
+			if m.ModelID != "" {
+				hiddenCardByExactID[m.ModelID] = struct{}{}
+			}
+			if normID != "" {
+				hiddenCardByNormID[normID] = struct{}{}
+			}
+		}
+	}
 
 	resultModels := make([]*PublicModelAvailability, 0, len(publicModels))
-	if len(publicModels) == 0 {
+	if len(publicModels) == 0 && !autoConfig.Enabled {
 		return &PublicModelStatusResponse{
 			BrandName:       brandName,
 			Range:           activeRange,
@@ -935,40 +1066,194 @@ func (svc *ModelProbeService) loadPublicModelStatus(ctx context.Context, now tim
 		}, nil
 	}
 
-	modelDBIDs := make([]int, len(publicModels))
-	for i, m := range publicModels {
-		modelDBIDs[i] = m.ID
+	heatStartExclusive := endInclusive - int64(24*time.Hour/time.Second)
+	queryStartExclusive := startExclusive
+	if autoConfig.Enabled && heatStartExclusive < queryStartExclusive {
+		queryStartExclusive = heatStartExclusive
 	}
 
-	probes, err := db.ModelProbe.Query().
+	redirectMap := buildAliasRedirectMap(autoConfig.AliasRedirects)
+	excludedSet := make(map[string]struct{}, len(autoConfig.ExcludedModels))
+	for _, id := range autoConfig.ExcludedModels {
+		if norm := NormalizeAutoModelID(id); norm != "" {
+			excludedSet[norm] = struct{}{}
+		}
+	}
+
+	probeQuery := db.ModelProbe.Query().
 		Where(
-			modelprobe.ModelIDIn(modelDBIDs...),
-			modelprobe.TimestampGT(startExclusive),
+			modelprobe.TimestampGT(queryStartExclusive),
 			modelprobe.TimestampLTE(endInclusive),
 		).
-		Order(ent.Asc(modelprobe.FieldTimestamp)).
-		All(ctx)
+		Order(ent.Asc(modelprobe.FieldTimestamp))
+
+	if !autoConfig.Enabled {
+		cardKeys := make([]string, 0, len(publicModels)*2)
+		keySeen := make(map[string]struct{}, len(publicModels)*2)
+		addKey := func(k string) {
+			if k == "" {
+				return
+			}
+			if _, exists := keySeen[k]; exists {
+				return
+			}
+			keySeen[k] = struct{}{}
+			cardKeys = append(cardKeys, k)
+		}
+		for _, m := range publicModels {
+			addKey(modelCardProbeKey(m.ID))
+			if autoKey, ok := autoModelProbeKey(NormalizeAutoModelID(m.ModelID)); ok {
+				addKey(autoKey)
+			}
+		}
+		for fromNorm := range redirectMap {
+			finalTarget, finalNormID := resolveAliasRedirectTarget(fromNorm, redirectMap)
+			if publicCardByExactID[finalTarget] != nil || publicCardByNormID[finalNormID] != nil {
+				if autoKey, ok := autoModelProbeKey(fromNorm); ok {
+					addKey(autoKey)
+				}
+			}
+		}
+		probeQuery = probeQuery.Where(modelprobe.ProbeKeyIn(cardKeys...))
+	}
+
+	probes, err := probeQuery.All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("query model probes: %w", err)
 	}
 
-	probesByModel := make(map[int][]*ent.ModelProbe, len(publicModels))
+	cardDirectProbes := make(map[int][]*ent.ModelProbe, len(publicModels))
+	cardDirectTimestamps := make(map[int]map[int64]struct{}, len(publicModels))
+	cardBackfillProbes := make(map[int][]*ent.ModelProbe)
+	cardRedirectProbes := make(map[int][]*ent.ModelProbe)
+	autoHeatTotal := make(map[string]int)
+	autoDisplayProbes := make(map[string][]*ent.ModelProbe)
+
 	for _, p := range probes {
-		probesByModel[p.ModelID] = append(probesByModel[p.ModelID], p)
+		if p == nil {
+			continue
+		}
+		if cardID, isCard := parseModelCardProbeKey(p.ProbeKey); isCard {
+			if p.Timestamp > startExclusive {
+				cardDirectProbes[cardID] = append(cardDirectProbes[cardID], p)
+				tsSet := cardDirectTimestamps[cardID]
+				if tsSet == nil {
+					tsSet = make(map[int64]struct{})
+					cardDirectTimestamps[cardID] = tsSet
+				}
+				tsSet[p.Timestamp] = struct{}{}
+			}
+			continue
+		}
+
+		rawNormID, isAuto := parseAutoModelProbeKey(p.ProbeKey)
+		if !isAuto {
+			continue
+		}
+
+		finalTarget, finalNormID := resolveAliasRedirectTarget(rawNormID, redirectMap)
+		if finalNormID == "" {
+			continue
+		}
+		wasRedirected := finalNormID != rawNormID
+
+		// Check if the resolved target belongs to an enabled model card.
+		targetCard := publicCardByExactID[finalTarget]
+		if targetCard == nil {
+			targetCard = publicCardByNormID[finalNormID]
+		}
+		if targetCard != nil {
+			if p.Timestamp > startExclusive {
+				if wasRedirected {
+					cardRedirectProbes[targetCard.ID] = append(cardRedirectProbes[targetCard.ID], p)
+				} else {
+					cardBackfillProbes[targetCard.ID] = append(cardBackfillProbes[targetCard.ID], p)
+				}
+			}
+			continue
+		}
+
+		if !autoConfig.Enabled {
+			continue
+		}
+		if _, hidden := hiddenCardByExactID[finalTarget]; hidden {
+			continue
+		}
+		if _, hidden := hiddenCardByNormID[finalNormID]; hidden {
+			continue
+		}
+		if _, excluded := excludedSet[finalNormID]; excluded {
+			continue
+		}
+
+		if p.Timestamp > heatStartExclusive {
+			autoHeatTotal[finalNormID] += p.TotalRequestCount
+		}
+		if p.Timestamp > startExclusive {
+			autoDisplayProbes[finalNormID] = append(autoDisplayProbes[finalNormID], p)
+		}
 	}
 
 	for _, m := range publicModels {
-		points := aggregateProbesIntoBuckets(probesByModel[m.ID], timestamps, endInclusive, intervalSec)
+		merged := make([]*ent.ModelProbe, 0, len(cardDirectProbes[m.ID])+len(cardBackfillProbes[m.ID])+len(cardRedirectProbes[m.ID]))
+		merged = append(merged, cardDirectProbes[m.ID]...)
+		directTS := cardDirectTimestamps[m.ID]
+		for _, bp := range cardBackfillProbes[m.ID] {
+			if _, exists := directTS[bp.Timestamp]; !exists {
+				merged = append(merged, bp)
+			}
+		}
+		merged = append(merged, cardRedirectProbes[m.ID]...)
 
+		points := aggregateProbesIntoBuckets(merged, timestamps, endInclusive, intervalSec)
 		resultModels = append(resultModels, &PublicModelAvailability{
 			ModelID:   m.ModelID,
 			Name:      m.Name,
 			Developer: m.Developer,
 			Icon:      m.Icon,
 			Type:      string(m.Type),
+			Source:    PublicModelSourceCard,
 			Points:    points,
 		})
 	}
+
+	if autoConfig.Enabled && len(autoHeatTotal) > 0 {
+		candidates := make([]string, 0, len(autoHeatTotal))
+		for normID, heat := range autoHeatTotal {
+			if heat >= autoConfig.MinRequests {
+				candidates = append(candidates, normID)
+			}
+		}
+		slices.SortFunc(candidates, func(a, b string) int {
+			if diff := autoHeatTotal[b] - autoHeatTotal[a]; diff != 0 {
+				return diff
+			}
+			return strings.Compare(a, b)
+		})
+		if len(candidates) > autoConfig.MaxModels {
+			candidates = candidates[:autoConfig.MaxModels]
+		}
+
+		autoModels := make([]*PublicModelAvailability, 0, len(candidates))
+		for _, normID := range candidates {
+			meta := svc.metaCache.lookup(svc.CatalogService, normID)
+			points := aggregateProbesIntoBuckets(autoDisplayProbes[normID], timestamps, endInclusive, intervalSec)
+			autoModels = append(autoModels, &PublicModelAvailability{
+				ModelID:   normID,
+				Name:      meta.Name,
+				Developer: meta.Developer,
+				Icon:      meta.Icon,
+				Type:      meta.Type,
+				Source:    PublicModelSourceAuto,
+				Points:    points,
+			})
+		}
+		// Keep default display order deterministic (developer -> name -> modelId), matching cards and frontend reset-default.
+		slices.SortFunc(autoModels, compareDefaultPublicAvailability)
+		resultModels = append(resultModels, autoModels...)
+	}
+
+	sortPublicAvailability(resultModels, customOrder)
 
 	return &PublicModelStatusResponse{
 		BrandName:       brandName,
@@ -981,7 +1266,17 @@ func (svc *ModelProbeService) loadPublicModelStatus(ctx context.Context, now tim
 	}, nil
 }
 
-func sortPublicModels(models []*ent.Model, customOrder []string) {
+func compareDefaultPublicAvailability(a, b *PublicModelAvailability) int {
+	if c := strings.Compare(a.Developer, b.Developer); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.Name, b.Name); c != 0 {
+		return c
+	}
+	return strings.Compare(a.ModelID, b.ModelID)
+}
+
+func sortPublicAvailability(models []*PublicModelAvailability, customOrder []string) {
 	if len(models) <= 1 || len(customOrder) == 0 {
 		return
 	}
@@ -993,7 +1288,7 @@ func sortPublicModels(models []*ent.Model, customOrder []string) {
 		}
 	}
 
-	slices.SortStableFunc(models, func(a, b *ent.Model) int {
+	slices.SortStableFunc(models, func(a, b *PublicModelAvailability) int {
 		ra, oka := rank[a.ModelID]
 		rb, okb := rank[b.ModelID]
 		switch {

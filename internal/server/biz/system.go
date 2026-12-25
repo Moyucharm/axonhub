@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -102,6 +103,10 @@ const (
 	// SystemKeyPublicStatusDefaultRange stores the default display window (1h/6h/12h/24h/3d)
 	// for the public model availability status page, independent of channel probe settings.
 	SystemKeyPublicStatusDefaultRange = "system_public_status_default_range"
+
+	// SystemKeyPublicStatusAutoConfig stores automatic hot-model discovery configuration (JSON PublicStatusAutoConfig)
+	// for the public model availability status page.
+	SystemKeyPublicStatusAutoConfig = "system_public_status_auto_config"
 
 	// SystemKeyChannelSettings is the key used to store channel settings.
 	// The value is JSON-encoded SystemChannelSettings struct.
@@ -827,6 +832,139 @@ func (r *PublicStatusRange) UnmarshalGQL(v any) error {
 	}
 
 	return nil
+}
+
+const (
+	DefaultPublicStatusAutoMaxModels   = 10
+	MaxPublicStatusAutoMaxModels       = 50
+	DefaultPublicStatusAutoMinRequests = 10
+	MaxPublicStatusAutoMinRequests     = 100000
+	MaxPublicStatusExcludedModels      = 200
+	MaxPublicStatusAliasRedirects      = 200
+)
+
+// PublicStatusAliasRedirect merges a normalized auto-discovered model ID into a target model ID.
+type PublicStatusAliasRedirect struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// PublicStatusAutoConfig controls automatic discovery of frequently used models on the public status page.
+type PublicStatusAutoConfig struct {
+	Enabled        bool                        `json:"enabled"`
+	MaxModels      int                         `json:"maxModels"`
+	MinRequests    int                         `json:"minRequests"`
+	ExcludedModels []string                    `json:"excludedModels"`
+	AliasRedirects []PublicStatusAliasRedirect `json:"aliasRedirects"`
+}
+
+// PublicStatusSettings groups all administrator-configurable public status page settings.
+type PublicStatusSettings struct {
+	DefaultRange PublicStatusRange      `json:"defaultRange"`
+	ModelOrder   []string               `json:"modelOrder"`
+	Auto         PublicStatusAutoConfig `json:"auto"`
+}
+
+// UpdatePublicStatusSettingsInput holds optional partial updates for public status settings.
+type UpdatePublicStatusSettingsInput struct {
+	DefaultRange *PublicStatusRange      `json:"defaultRange,omitempty"`
+	ModelOrder   []string                `json:"modelOrder,omitempty"`
+	Auto         *PublicStatusAutoConfig `json:"auto,omitempty"`
+}
+
+func defaultPublicStatusAutoConfig() PublicStatusAutoConfig {
+	return PublicStatusAutoConfig{
+		Enabled:        false,
+		MaxModels:      DefaultPublicStatusAutoMaxModels,
+		MinRequests:    DefaultPublicStatusAutoMinRequests,
+		ExcludedModels: []string{},
+		AliasRedirects: []PublicStatusAliasRedirect{},
+	}
+}
+
+func normalizePublicStatusAutoConfig(cfg PublicStatusAutoConfig) PublicStatusAutoConfig {
+	if cfg.MaxModels <= 0 {
+		cfg.MaxModels = DefaultPublicStatusAutoMaxModels
+	} else if cfg.MaxModels > MaxPublicStatusAutoMaxModels {
+		cfg.MaxModels = MaxPublicStatusAutoMaxModels
+	}
+
+	if cfg.MinRequests <= 0 {
+		cfg.MinRequests = DefaultPublicStatusAutoMinRequests
+	} else if cfg.MinRequests > MaxPublicStatusAutoMinRequests {
+		cfg.MinRequests = MaxPublicStatusAutoMinRequests
+	}
+
+	excludedSeen := make(map[string]struct{}, len(cfg.ExcludedModels))
+	excluded := make([]string, 0, len(cfg.ExcludedModels))
+	for _, raw := range cfg.ExcludedModels {
+		norm := NormalizeAutoModelID(raw)
+		if norm == "" {
+			continue
+		}
+		if _, exists := excludedSeen[norm]; exists {
+			continue
+		}
+		excludedSeen[norm] = struct{}{}
+		excluded = append(excluded, norm)
+		if len(excluded) >= MaxPublicStatusExcludedModels {
+			break
+		}
+	}
+	slices.Sort(excluded)
+	cfg.ExcludedModels = excluded
+
+	// Deduplicate redirects by normalized source, ignoring self-redirects and cycles.
+	redirectByFrom := make(map[string]string, len(cfg.AliasRedirects))
+	for _, item := range cfg.AliasRedirects {
+		from := NormalizeAutoModelID(item.From)
+		to := strings.TrimSpace(item.To)
+		toNorm := NormalizeAutoModelID(to)
+		if from == "" || to == "" || toNorm == "" || from == toNorm {
+			continue
+		}
+		redirectByFrom[from] = to
+	}
+
+	sources := make([]string, 0, len(redirectByFrom))
+	for from := range redirectByFrom {
+		sources = append(sources, from)
+	}
+	slices.Sort(sources)
+
+	accepted := make(map[string]string, len(sources))
+	redirects := make([]PublicStatusAliasRedirect, 0, len(sources))
+	for _, from := range sources {
+		if len(redirects) >= MaxPublicStatusAliasRedirects {
+			break
+		}
+		to := redirectByFrom[from]
+		if createsAliasRedirectCycle(accepted, from, to) {
+			continue
+		}
+		accepted[from] = to
+		redirects = append(redirects, PublicStatusAliasRedirect{From: from, To: to})
+	}
+	cfg.AliasRedirects = redirects
+
+	return cfg
+}
+
+func createsAliasRedirectCycle(existing map[string]string, from, to string) bool {
+	curr := NormalizeAutoModelID(to)
+	visited := map[string]struct{}{from: {}}
+	for curr != "" {
+		if _, seen := visited[curr]; seen {
+			return true
+		}
+		visited[curr] = struct{}{}
+		next, ok := existing[curr]
+		if !ok {
+			return false
+		}
+		curr = NormalizeAutoModelID(next)
+	}
+	return false
 }
 
 // UnmarshalGQL implements the graphql.Unmarshaler interface for ProbeFrequency.
@@ -1708,6 +1846,70 @@ func (s *SystemService) SetPublicStatusDefaultRange(ctx context.Context, r Publi
 	}
 
 	return s.setSystemValue(ctx, SystemKeyPublicStatusDefaultRange, string(parsed))
+}
+
+// PublicStatusAutoConfig retrieves the automatic hot-model discovery configuration for the public status page.
+func (s *SystemService) PublicStatusAutoConfig(ctx context.Context) (PublicStatusAutoConfig, error) {
+	value, err := s.getSystemValue(ctx, SystemKeyPublicStatusAutoConfig)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return defaultPublicStatusAutoConfig(), nil
+		}
+
+		return PublicStatusAutoConfig{}, fmt.Errorf("failed to get public status auto config: %w", err)
+	}
+
+	var cfg PublicStatusAutoConfig
+	if err := json.Unmarshal([]byte(value), &cfg); err != nil {
+		return PublicStatusAutoConfig{}, fmt.Errorf("failed to unmarshal public status auto config: %w", err)
+	}
+
+	return normalizePublicStatusAutoConfig(cfg), nil
+}
+
+// PublicStatusAutoConfigOrDefault retrieves the automatic discovery configuration or returns defaults on error.
+func (s *SystemService) PublicStatusAutoConfigOrDefault(ctx context.Context) PublicStatusAutoConfig {
+	cfg, err := s.PublicStatusAutoConfig(ctx)
+	if err != nil {
+		log.Warn(ctx, "failed to get public status auto config", log.Cause(err))
+		return defaultPublicStatusAutoConfig()
+	}
+	return cfg
+}
+
+// SetPublicStatusAutoConfig persists the normalized automatic hot-model discovery configuration.
+func (s *SystemService) SetPublicStatusAutoConfig(ctx context.Context, cfg PublicStatusAutoConfig) error {
+	normalized := normalizePublicStatusAutoConfig(cfg)
+	jsonBytes, err := json.Marshal(normalized)
+	if err != nil {
+		return fmt.Errorf("failed to marshal public status auto config: %w", err)
+	}
+
+	return s.setSystemValue(ctx, SystemKeyPublicStatusAutoConfig, string(jsonBytes))
+}
+
+// PublicStatusSettings retrieves the complete public status configuration for admin management.
+func (s *SystemService) PublicStatusSettings(ctx context.Context) (*PublicStatusSettings, error) {
+	defaultRange, err := s.PublicStatusDefaultRange(ctx)
+	if err != nil {
+		return nil, err
+	}
+	modelOrder, err := s.PublicStatusModelOrder(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if modelOrder == nil {
+		modelOrder = []string{}
+	}
+	autoCfg, err := s.PublicStatusAutoConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &PublicStatusSettings{
+		DefaultRange: defaultRange,
+		ModelOrder:   modelOrder,
+		Auto:         autoCfg,
+	}, nil
 }
 
 func normalizeSystemChannelSettings(setting *SystemChannelSettings) {

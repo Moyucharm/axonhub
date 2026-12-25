@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"entgo.io/ent/dialect/sql"
-	"entgo.io/ent/dialect/sql/sqlgraph"
 	"github.com/looplj/axonhub/internal/ent/predicate"
 )
 
@@ -658,29 +657,6 @@ func RemarkEqualFold(v string) predicate.Model {
 // RemarkContainsFold applies the ContainsFold predicate on the "remark" field.
 func RemarkContainsFold(v string) predicate.Model {
 	return predicate.Model(sql.FieldContainsFold(FieldRemark, v))
-}
-
-// HasModelProbes applies the HasEdge predicate on the "model_probes" edge.
-func HasModelProbes() predicate.Model {
-	return predicate.Model(func(s *sql.Selector) {
-		step := sqlgraph.NewStep(
-			sqlgraph.From(Table, FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, ModelProbesTable, ModelProbesColumn),
-		)
-		sqlgraph.HasNeighbors(s, step)
-	})
-}
-
-// HasModelProbesWith applies the HasEdge predicate on the "model_probes" edge with a given conditions (other predicates).
-func HasModelProbesWith(preds ...predicate.ModelProbe) predicate.Model {
-	return predicate.Model(func(s *sql.Selector) {
-		step := newModelProbesStep()
-		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
-			for _, p := range preds {
-				p(s)
-			}
-		})
-	})
 }
 
 // And groups predicates with the AND operator between them.

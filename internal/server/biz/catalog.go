@@ -97,6 +97,20 @@ func (s *CatalogService) Snapshot(ctx context.Context, filtered bool) (CatalogSn
 	return s.snapshot(context.WithoutCancel(ctx), filtered, false)
 }
 
+// CachedOrFallbackData returns the currently held unfiltered catalog payload if present,
+// otherwise the bundled fallback JSON. It never performs network I/O.
+func (s *CatalogService) CachedOrFallbackData() ([]byte, string) {
+	if s != nil {
+		s.mu.Lock()
+		held := s.unfiltered.payload
+		s.mu.Unlock()
+		if held != nil && len(held.data) > 0 {
+			return held.data, held.contentHash
+		}
+	}
+	return fallbackCatalogJSON(), "fallback"
+}
+
 // A fresh snapshot joins an in-flight fetch but never returns a previously held result.
 func (s *CatalogService) snapshot(ctx context.Context, filtered, fresh bool) (CatalogSnapshot, error) {
 	for {

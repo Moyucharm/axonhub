@@ -861,6 +861,12 @@ func init() {
 			return next.Mutate(ctx, m)
 		})
 	}
+	modelprobeFields := schema.ModelProbe{}.Fields()
+	_ = modelprobeFields
+	// modelprobeDescProbeKey is the schema descriptor for probe_key field.
+	modelprobeDescProbeKey := modelprobeFields[0].Descriptor()
+	// modelprobe.ProbeKeyValidator is a validator for the "probe_key" field. It is called by the builders before save.
+	modelprobe.ProbeKeyValidator = modelprobeDescProbeKey.Validators[0].(func(string) error)
 	oidcidentityMixin := schema.OIDCIdentity{}.Mixin()
 	oidcidentity.Policy = privacy.NewPolicies(schema.OIDCIdentity{})
 	oidcidentity.Hooks[0] = func(next ent.Mutator) ent.Mutator {

@@ -238,6 +238,7 @@ extend type Query {
     associations: [ModelAssociationInput!]!
   ): [ModelChannelConnection!]!
   queryUnassociatedChannels: [UnassociatedChannel!]!
+  publicStatusSettings: PublicStatusSettings!
 }
 
 extend type Mutation {
@@ -250,8 +251,7 @@ extend type Mutation {
   bulkDisableModels(ids: [ID!]!): Boolean!
   bulkEnableModels(ids: [ID!]!): Boolean!
   bulkDeleteModels(ids: [ID!]!): Boolean!
-  updatePublicStatusModelOrder(modelIDs: [String!]!): Boolean!
-  updatePublicStatusDefaultRange(range: PublicStatusRange!): Boolean!
+  updatePublicStatusSettings(input: UpdatePublicStatusSettingsInput!): PublicStatusSettings!
 }
 
 enum PublicStatusRange {
@@ -260,6 +260,44 @@ enum PublicStatusRange {
   TWELVE_HOURS
   TWENTY_FOUR_HOURS
   THREE_DAYS
+}
+
+type PublicStatusAliasRedirect {
+  from: String!
+  to: String!
+}
+
+input PublicStatusAliasRedirectInput {
+  from: String!
+  to: String!
+}
+
+type PublicStatusAutoConfig {
+  enabled: Boolean!
+  maxModels: Int!
+  minRequests: Int!
+  excludedModels: [String!]!
+  aliasRedirects: [PublicStatusAliasRedirect!]!
+}
+
+input PublicStatusAutoConfigInput {
+  enabled: Boolean!
+  maxModels: Int!
+  minRequests: Int!
+  excludedModels: [String!]!
+  aliasRedirects: [PublicStatusAliasRedirectInput!]!
+}
+
+type PublicStatusSettings {
+  defaultRange: PublicStatusRange!
+  modelOrder: [String!]!
+  auto: PublicStatusAutoConfig!
+}
+
+input UpdatePublicStatusSettingsInput {
+  defaultRange: PublicStatusRange
+  modelOrder: [String!]
+  auto: PublicStatusAutoConfigInput
 }
 
 enum ReferencePriceField { input output cacheRead cacheWrite }

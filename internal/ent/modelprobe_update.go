@@ -156,14 +156,6 @@ func (_u *ModelProbeUpdate) ExecX(ctx context.Context) {
 	}
 }
 
-// check runs all checks and user-defined validators on the builder.
-func (_u *ModelProbeUpdate) check() error {
-	if _u.mutation.ModelCleared() && len(_u.mutation.ModelIDs()) > 0 {
-		return errors.New(`ent: clearing a required unique edge "ModelProbe.model"`)
-	}
-	return nil
-}
-
 // Modify adds a statement modifier for attaching custom logic to the UPDATE statement.
 func (_u *ModelProbeUpdate) Modify(modifiers ...func(u *sql.UpdateBuilder)) *ModelProbeUpdate {
 	_u.modifiers = append(_u.modifiers, modifiers...)
@@ -171,9 +163,6 @@ func (_u *ModelProbeUpdate) Modify(modifiers ...func(u *sql.UpdateBuilder)) *Mod
 }
 
 func (_u *ModelProbeUpdate) sqlSave(ctx context.Context) (_node int, err error) {
-	if err := _u.check(); err != nil {
-		return _node, err
-	}
 	_spec := sqlgraph.NewUpdateSpec(modelprobe.Table, modelprobe.Columns, sqlgraph.NewFieldSpec(modelprobe.FieldID, field.TypeInt))
 	if ps := _u.mutation.predicates; len(ps) > 0 {
 		_spec.Predicate = func(selector *sql.Selector) {
@@ -375,14 +364,6 @@ func (_u *ModelProbeUpdateOne) ExecX(ctx context.Context) {
 	}
 }
 
-// check runs all checks and user-defined validators on the builder.
-func (_u *ModelProbeUpdateOne) check() error {
-	if _u.mutation.ModelCleared() && len(_u.mutation.ModelIDs()) > 0 {
-		return errors.New(`ent: clearing a required unique edge "ModelProbe.model"`)
-	}
-	return nil
-}
-
 // Modify adds a statement modifier for attaching custom logic to the UPDATE statement.
 func (_u *ModelProbeUpdateOne) Modify(modifiers ...func(u *sql.UpdateBuilder)) *ModelProbeUpdateOne {
 	_u.modifiers = append(_u.modifiers, modifiers...)
@@ -390,9 +371,6 @@ func (_u *ModelProbeUpdateOne) Modify(modifiers ...func(u *sql.UpdateBuilder)) *
 }
 
 func (_u *ModelProbeUpdateOne) sqlSave(ctx context.Context) (_node *ModelProbe, err error) {
-	if err := _u.check(); err != nil {
-		return _node, err
-	}
 	_spec := sqlgraph.NewUpdateSpec(modelprobe.Table, modelprobe.Columns, sqlgraph.NewFieldSpec(modelprobe.FieldID, field.TypeInt))
 	id, ok := _u.mutation.ID()
 	if !ok {

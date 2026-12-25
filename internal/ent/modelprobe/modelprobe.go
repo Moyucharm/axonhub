@@ -5,7 +5,6 @@ package modelprobe
 import (
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
-	"entgo.io/ent/dialect/sql/sqlgraph"
 )
 
 const (
@@ -13,8 +12,8 @@ const (
 	Label = "model_probe"
 	// FieldID holds the string denoting the id field in the database.
 	FieldID = "id"
-	// FieldModelID holds the string denoting the model_id field in the database.
-	FieldModelID = "model_id"
+	// FieldProbeKey holds the string denoting the probe_key field in the database.
+	FieldProbeKey = "probe_key"
 	// FieldTotalRequestCount holds the string denoting the total_request_count field in the database.
 	FieldTotalRequestCount = "total_request_count"
 	// FieldSuccessRequestCount holds the string denoting the success_request_count field in the database.
@@ -25,23 +24,14 @@ const (
 	FieldAvgTimeToFirstTokenMs = "avg_time_to_first_token_ms"
 	// FieldTimestamp holds the string denoting the timestamp field in the database.
 	FieldTimestamp = "timestamp"
-	// EdgeModel holds the string denoting the model edge name in mutations.
-	EdgeModel = "model"
 	// Table holds the table name of the modelprobe in the database.
 	Table = "model_probes"
-	// ModelTable is the table that holds the model relation/edge.
-	ModelTable = "model_probes"
-	// ModelInverseTable is the table name for the Model entity.
-	// It exists in this package in order to avoid circular dependency with the "model" package.
-	ModelInverseTable = "models"
-	// ModelColumn is the table column denoting the model relation/edge.
-	ModelColumn = "model_id"
 )
 
 // Columns holds all SQL columns for modelprobe fields.
 var Columns = []string{
 	FieldID,
-	FieldModelID,
+	FieldProbeKey,
 	FieldTotalRequestCount,
 	FieldSuccessRequestCount,
 	FieldAvgTokensPerSecond,
@@ -67,6 +57,8 @@ func ValidColumn(column string) bool {
 var (
 	Hooks  [1]ent.Hook
 	Policy ent.Policy
+	// ProbeKeyValidator is a validator for the "probe_key" field. It is called by the builders before save.
+	ProbeKeyValidator func(string) error
 )
 
 // OrderOption defines the ordering options for the ModelProbe queries.
@@ -77,9 +69,9 @@ func ByID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldID, opts...).ToFunc()
 }
 
-// ByModelID orders the results by the model_id field.
-func ByModelID(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldModelID, opts...).ToFunc()
+// ByProbeKey orders the results by the probe_key field.
+func ByProbeKey(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldProbeKey, opts...).ToFunc()
 }
 
 // ByTotalRequestCount orders the results by the total_request_count field.
@@ -105,18 +97,4 @@ func ByAvgTimeToFirstTokenMs(opts ...sql.OrderTermOption) OrderOption {
 // ByTimestamp orders the results by the timestamp field.
 func ByTimestamp(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldTimestamp, opts...).ToFunc()
-}
-
-// ByModelField orders the results by model field.
-func ByModelField(field string, opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newModelStep(), sql.OrderByField(field, opts...))
-	}
-}
-func newModelStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(ModelInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.M2O, true, ModelTable, ModelColumn),
-	)
 }

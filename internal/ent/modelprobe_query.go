@@ -12,7 +12,6 @@ import (
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
-	"github.com/looplj/axonhub/internal/ent/model"
 	"github.com/looplj/axonhub/internal/ent/modelprobe"
 	"github.com/looplj/axonhub/internal/ent/predicate"
 )
@@ -24,7 +23,6 @@ type ModelProbeQuery struct {
 	order      []modelprobe.OrderOption
 	inters     []Interceptor
 	predicates []predicate.ModelProbe
-	withModel  *ModelQuery
 	loadTotal  []func(context.Context, []*ModelProbe) error
 	modifiers  []func(*sql.Selector)
 	// intermediate query (i.e. traversal path).
@@ -61,28 +59,6 @@ func (_q *ModelProbeQuery) Unique(unique bool) *ModelProbeQuery {
 func (_q *ModelProbeQuery) Order(o ...modelprobe.OrderOption) *ModelProbeQuery {
 	_q.order = append(_q.order, o...)
 	return _q
-}
-
-// QueryModel chains the current query on the "model" edge.
-func (_q *ModelProbeQuery) QueryModel() *ModelQuery {
-	query := (&ModelClient{config: _q.config}).Query()
-	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
-		if err := _q.prepareQuery(ctx); err != nil {
-			return nil, err
-		}
-		selector := _q.sqlQuery(ctx)
-		if err := selector.Err(); err != nil {
-			return nil, err
-		}
-		step := sqlgraph.NewStep(
-			sqlgraph.From(modelprobe.Table, modelprobe.FieldID, selector),
-			sqlgraph.To(model.Table, model.FieldID),
-			sqlgraph.Edge(sqlgraph.M2O, true, modelprobe.ModelTable, modelprobe.ModelColumn),
-		)
-		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
-		return fromU, nil
-	}
-	return query
 }
 
 // First returns the first ModelProbe entity from the query.
@@ -277,23 +253,11 @@ func (_q *ModelProbeQuery) Clone() *ModelProbeQuery {
 		order:      append([]modelprobe.OrderOption{}, _q.order...),
 		inters:     append([]Interceptor{}, _q.inters...),
 		predicates: append([]predicate.ModelProbe{}, _q.predicates...),
-		withModel:  _q.withModel.Clone(),
 		// clone intermediate query.
 		sql:       _q.sql.Clone(),
 		path:      _q.path,
 		modifiers: append([]func(*sql.Selector){}, _q.modifiers...),
 	}
-}
-
-// WithModel tells the query-builder to eager-load the nodes that are connected to
-// the "model" edge. The optional arguments are used to configure the query builder of the edge.
-func (_q *ModelProbeQuery) WithModel(opts ...func(*ModelQuery)) *ModelProbeQuery {
-	query := (&ModelClient{config: _q.config}).Query()
-	for _, opt := range opts {
-		opt(query)
-	}
-	_q.withModel = query
-	return _q
 }
 
 // GroupBy is used to group vertices by one or more fields/columns.
@@ -302,12 +266,12 @@ func (_q *ModelProbeQuery) WithModel(opts ...func(*ModelQuery)) *ModelProbeQuery
 // Example:
 //
 //	var v []struct {
-//		ModelID int `json:"model_id,omitempty"`
+//		ProbeKey string `json:"probe_key,omitempty"`
 //		Count int `json:"count,omitempty"`
 //	}
 //
 //	client.ModelProbe.Query().
-//		GroupBy(modelprobe.FieldModelID).
+//		GroupBy(modelprobe.FieldProbeKey).
 //		Aggregate(ent.Count()).
 //		Scan(ctx, &v)
 func (_q *ModelProbeQuery) GroupBy(field string, fields ...string) *ModelProbeGroupBy {
@@ -325,11 +289,11 @@ func (_q *ModelProbeQuery) GroupBy(field string, fields ...string) *ModelProbeGr
 // Example:
 //
 //	var v []struct {
-//		ModelID int `json:"model_id,omitempty"`
+//		ProbeKey string `json:"probe_key,omitempty"`
 //	}
 //
 //	client.ModelProbe.Query().
-//		Select(modelprobe.FieldModelID).
+//		Select(modelprobe.FieldProbeKey).
 //		Scan(ctx, &v)
 func (_q *ModelProbeQuery) Select(fields ...string) *ModelProbeSelect {
 	_q.ctx.Fields = append(_q.ctx.Fields, fields...)
@@ -378,11 +342,8 @@ func (_q *ModelProbeQuery) prepareQuery(ctx context.Context) error {
 
 func (_q *ModelProbeQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*ModelProbe, error) {
 	var (
-		nodes       = []*ModelProbe{}
-		_spec       = _q.querySpec()
-		loadedTypes = [1]bool{
-			_q.withModel != nil,
-		}
+		nodes = []*ModelProbe{}
+		_spec = _q.querySpec()
 	)
 	_spec.ScanValues = func(columns []string) ([]any, error) {
 		return (*ModelProbe).scanValues(nil, columns)
@@ -390,7 +351,6 @@ func (_q *ModelProbeQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*M
 	_spec.Assign = func(columns []string, values []any) error {
 		node := &ModelProbe{config: _q.config}
 		nodes = append(nodes, node)
-		node.Edges.loadedTypes = loadedTypes
 		return node.assignValues(columns, values)
 	}
 	if len(_q.modifiers) > 0 {
@@ -405,48 +365,12 @@ func (_q *ModelProbeQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*M
 	if len(nodes) == 0 {
 		return nodes, nil
 	}
-	if query := _q.withModel; query != nil {
-		if err := _q.loadModel(ctx, query, nodes, nil,
-			func(n *ModelProbe, e *Model) { n.Edges.Model = e }); err != nil {
-			return nil, err
-		}
-	}
 	for i := range _q.loadTotal {
 		if err := _q.loadTotal[i](ctx, nodes); err != nil {
 			return nil, err
 		}
 	}
 	return nodes, nil
-}
-
-func (_q *ModelProbeQuery) loadModel(ctx context.Context, query *ModelQuery, nodes []*ModelProbe, init func(*ModelProbe), assign func(*ModelProbe, *Model)) error {
-	ids := make([]int, 0, len(nodes))
-	nodeids := make(map[int][]*ModelProbe)
-	for i := range nodes {
-		fk := nodes[i].ModelID
-		if _, ok := nodeids[fk]; !ok {
-			ids = append(ids, fk)
-		}
-		nodeids[fk] = append(nodeids[fk], nodes[i])
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	query.Where(model.IDIn(ids...))
-	neighbors, err := query.All(ctx)
-	if err != nil {
-		return err
-	}
-	for _, n := range neighbors {
-		nodes, ok := nodeids[n.ID]
-		if !ok {
-			return fmt.Errorf(`unexpected foreign-key "model_id" returned %v`, n.ID)
-		}
-		for i := range nodes {
-			assign(nodes[i], n)
-		}
-	}
-	return nil
 }
 
 func (_q *ModelProbeQuery) sqlCount(ctx context.Context) (int, error) {
@@ -476,9 +400,6 @@ func (_q *ModelProbeQuery) querySpec() *sqlgraph.QuerySpec {
 			if fields[i] != modelprobe.FieldID {
 				_spec.Node.Columns = append(_spec.Node.Columns, fields[i])
 			}
-		}
-		if _q.withModel != nil {
-			_spec.Node.AddColumnOnce(modelprobe.FieldModelID)
 		}
 	}
 	if ps := _q.predicates; len(ps) > 0 {

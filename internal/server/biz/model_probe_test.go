@@ -68,7 +68,7 @@ func TestModelProbe_PrivacyPolicyAlwaysDeniesNonBypass(t *testing.T) {
 	assert.ErrorIs(t, err, privacy.Deny)
 
 	_, err = client.ModelProbe.Create().
-		SetModelID(1).
+		SetProbeKey("card:1").
 		SetTotalRequestCount(1).
 		SetSuccessRequestCount(1).
 		SetTimestamp(1000).
@@ -224,7 +224,7 @@ func TestModelProbe_FailoverFilteringAndMetrics(t *testing.T) {
 	require.NoError(t, probeSvc.collectWindow(ctx, startTime, endTime))
 
 	rows, err := client.ModelProbe.Query().
-		Where(modelprobe.ModelIDEQ(publicModel.ID)).
+		Where(modelprobe.ProbeKeyEQ(modelCardProbeKey(publicModel.ID))).
 		All(ctx)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
@@ -297,7 +297,7 @@ func TestModelProbe_CrossWindowRecalculationUpsert(t *testing.T) {
 
 	// First pass at window close sees only the failed request (total=1, success=0, TTFT/TPS nil).
 	require.NoError(t, probeSvc.collectWindow(ctx, startTime, endTime))
-	rows, err := client.ModelProbe.Query().Where(modelprobe.ModelIDEQ(publicModel.ID)).All(ctx)
+	rows, err := client.ModelProbe.Query().Where(modelprobe.ProbeKeyEQ(modelCardProbeKey(publicModel.ID))).All(ctx)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, 1, rows[0].TotalRequestCount)
@@ -324,7 +324,7 @@ func TestModelProbe_CrossWindowRecalculationUpsert(t *testing.T) {
 
 	// Recomputing the previous window must upsert the same row with updated counts and metrics.
 	require.NoError(t, probeSvc.collectWindow(ctx, startTime, endTime))
-	rows, err = client.ModelProbe.Query().Where(modelprobe.ModelIDEQ(publicModel.ID)).All(ctx)
+	rows, err = client.ModelProbe.Query().Where(modelprobe.ProbeKeyEQ(modelCardProbeKey(publicModel.ID))).All(ctx)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, 2, rows[0].TotalRequestCount)
@@ -415,7 +415,7 @@ func TestModelProbe_RouterStyleDriverCompatibility(t *testing.T) {
 	// Must succeed against wrappedSQLDriver (which is not *entsql.Driver) for both request and execution queries.
 	require.NoError(t, probeSvc.collectWindow(ctx, startTime, endTime))
 
-	rows, err := client.ModelProbe.Query().Where(modelprobe.ModelIDEQ(m.ID)).All(ctx)
+	rows, err := client.ModelProbe.Query().Where(modelprobe.ProbeKeyEQ(modelCardProbeKey(m.ID))).All(ctx)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, 1, rows[0].TotalRequestCount)
@@ -614,7 +614,7 @@ func TestModelProbe_AliasRoutesInheritanceDisabledChannelAndIsolation(t *testing
 	require.NoError(t, probeSvc.collectWindow(ctx, startTime, endTime))
 
 	rows, err := client.ModelProbe.Query().
-		Where(modelprobe.ModelIDEQ(modelA.ID)).
+		Where(modelprobe.ProbeKeyEQ(modelCardProbeKey(modelA.ID))).
 		All(ctx)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
@@ -679,7 +679,7 @@ func TestModelProbe_GetPublicModelStatusSanitizedAndAfterCommitInvalidation(t *t
 	tps := 88.5
 	ttft := 420.0
 	_, err = client.ModelProbe.Create().
-		SetModelID(publicModel.ID).
+		SetProbeKey(modelCardProbeKey(publicModel.ID)).
 		SetTotalRequestCount(10).
 		SetSuccessRequestCount(9).
 		SetAvgTokensPerSecond(tps).
@@ -886,7 +886,7 @@ func TestModelProbe_MultiRangeBucketRollupFrom5MinProbes(t *testing.T) {
 	endAligned := time.Now().UTC().Truncate(5 * time.Minute)
 	// Two 5-minute probes inside the latest 60-minute bucket (0m ago and 10m ago).
 	_, err = client.ModelProbe.Create().
-		SetModelID(m.ID).
+		SetProbeKey(modelCardProbeKey(m.ID)).
 		SetTotalRequestCount(10).
 		SetSuccessRequestCount(10).
 		SetAvgTimeToFirstTokenMs(400).
@@ -895,7 +895,7 @@ func TestModelProbe_MultiRangeBucketRollupFrom5MinProbes(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 	_, err = client.ModelProbe.Create().
-		SetModelID(m.ID).
+		SetProbeKey(modelCardProbeKey(m.ID)).
 		SetTotalRequestCount(25).
 		SetSuccessRequestCount(20).
 		SetAvgTimeToFirstTokenMs(700).
@@ -906,7 +906,7 @@ func TestModelProbe_MultiRangeBucketRollupFrom5MinProbes(t *testing.T) {
 
 	// One 5-minute probe inside the previous 60-minute bucket (65m ago).
 	_, err = client.ModelProbe.Create().
-		SetModelID(m.ID).
+		SetProbeKey(modelCardProbeKey(m.ID)).
 		SetTotalRequestCount(5).
 		SetSuccessRequestCount(4).
 		SetAvgTimeToFirstTokenMs(300).

@@ -18,13 +18,35 @@ export interface ModelProbePoint {
   avgTimeToFirstTokenMs?: number | null;
 }
 
+export type PublicModelAvailabilitySource = 'card' | 'auto';
+
 export interface PublicModelAvailability {
   modelId: string;
   name: string;
   developer: string;
   icon: string;
   type: string;
+  source?: PublicModelAvailabilitySource;
   points: ModelProbePoint[];
+}
+
+export interface PublicStatusAliasRedirect {
+  from: string;
+  to: string;
+}
+
+export interface PublicStatusAutoConfig {
+  enabled: boolean;
+  maxModels: number;
+  minRequests: number;
+  excludedModels: string[];
+  aliasRedirects: PublicStatusAliasRedirect[];
+}
+
+export interface PublicStatusSettings {
+  defaultRange: PublicStatusRange;
+  modelOrder: string[];
+  auto: PublicStatusAutoConfig;
 }
 
 export type PublicStatusRange = '1h' | '6h' | '12h' | '24h' | '3d';
@@ -52,6 +74,51 @@ export function publicStatusRangeToGraphQLEnum(range: PublicStatusRange): Public
     default:
       return 'SIX_HOURS';
   }
+}
+
+export function graphQLEnumToPublicStatusRange(value: PublicStatusRangeGraphQL | string): PublicStatusRange {
+  switch (value) {
+    case 'ONE_HOUR':
+    case '1h':
+      return '1h';
+    case 'SIX_HOURS':
+    case '6h':
+      return '6h';
+    case 'TWELVE_HOURS':
+    case '12h':
+      return '12h';
+    case 'TWENTY_FOUR_HOURS':
+    case '24h':
+      return '24h';
+    case 'THREE_DAYS':
+    case '3d':
+      return '3d';
+    default:
+      return '6h';
+  }
+}
+
+export function autoConfigsEqual(a: PublicStatusAutoConfig, b: PublicStatusAutoConfig): boolean {
+  if (
+    a.enabled !== b.enabled ||
+    a.maxModels !== b.maxModels ||
+    a.minRequests !== b.minRequests ||
+    a.excludedModels.length !== b.excludedModels.length ||
+    a.aliasRedirects.length !== b.aliasRedirects.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.excludedModels.length; i += 1) {
+    if (a.excludedModels[i] !== b.excludedModels[i]) {
+      return false;
+    }
+  }
+  for (let i = 0; i < a.aliasRedirects.length; i += 1) {
+    if (a.aliasRedirects[i].from !== b.aliasRedirects[i].from || a.aliasRedirects[i].to !== b.aliasRedirects[i].to) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export interface PublicModelStatusResponse {
@@ -229,8 +296,13 @@ export function sortPublicModelEntries(
   });
 }
 
-// Mirrors the backend fallback ordering (developer -> name -> modelId) for reset-to-default in the ordering dialog.
+// Mirrors the backend fallback ordering (cards before auto, then developer -> name -> modelId).
 export function compareDefaultPublicModelOrder(a: PublicModelAvailability, b: PublicModelAvailability): number {
+  const aRank = a.source === 'auto' ? 1 : 0;
+  const bRank = b.source === 'auto' ? 1 : 0;
+  if (aRank !== bRank) {
+    return aRank - bRank;
+  }
   if (a.developer !== b.developer) {
     return a.developer < b.developer ? -1 : 1;
   }
@@ -241,6 +313,41 @@ export function compareDefaultPublicModelOrder(a: PublicModelAvailability, b: Pu
     return a.modelId < b.modelId ? -1 : 1;
   }
   return 0;
+}
+
+// Filters out auto models that are excluded or merged in the current draft without mutating source items,
+// so undoing hide/merge before saving restores the row cleanly in place.
+export function filterVisibleDraftModels(
+  items: PublicModelAvailability[],
+  auto: Pick<PublicStatusAutoConfig, 'excludedModels' | 'aliasRedirects'>
+): PublicModelAvailability[] {
+  const hidden = new Set<string>(auto.excludedModels);
+  for (const rule of auto.aliasRedirects) {
+    hidden.add(rule.from);
+  }
+  return items.filter((item) => item.source !== 'auto' || !hidden.has(item.modelId));
+}
+
+// Applies a new ordering of visible model IDs back onto the full draft list while keeping hidden items at their slots.
+export function reorderVisibleDraftModels(
+  items: PublicModelAvailability[],
+  nextVisibleIds: string[]
+): PublicModelAvailability[] {
+  const visibleSet = new Set(nextVisibleIds);
+  const byId = new Map(items.map((item) => [item.modelId, item]));
+  const orderedVisible = nextVisibleIds
+    .map((id) => byId.get(id))
+    .filter((item): item is PublicModelAvailability => item !== undefined);
+
+  let cursor = 0;
+  return items.map((item) => {
+    if (!visibleSet.has(item.modelId)) {
+      return item;
+    }
+    const replacement = orderedVisible[cursor];
+    cursor += 1;
+    return replacement ?? item;
+  });
 }
 
 function pad2(n: number): string {

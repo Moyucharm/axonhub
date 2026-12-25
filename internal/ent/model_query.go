@@ -4,7 +4,6 @@ package ent
 
 import (
 	"context"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"math"
@@ -14,21 +13,18 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/looplj/axonhub/internal/ent/model"
-	"github.com/looplj/axonhub/internal/ent/modelprobe"
 	"github.com/looplj/axonhub/internal/ent/predicate"
 )
 
 // ModelQuery is the builder for querying Model entities.
 type ModelQuery struct {
 	config
-	ctx                  *QueryContext
-	order                []model.OrderOption
-	inters               []Interceptor
-	predicates           []predicate.Model
-	withModelProbes      *ModelProbeQuery
-	loadTotal            []func(context.Context, []*Model) error
-	modifiers            []func(*sql.Selector)
-	withNamedModelProbes map[string]*ModelProbeQuery
+	ctx        *QueryContext
+	order      []model.OrderOption
+	inters     []Interceptor
+	predicates []predicate.Model
+	loadTotal  []func(context.Context, []*Model) error
+	modifiers  []func(*sql.Selector)
 	// intermediate query (i.e. traversal path).
 	sql  *sql.Selector
 	path func(context.Context) (*sql.Selector, error)
@@ -63,28 +59,6 @@ func (_q *ModelQuery) Unique(unique bool) *ModelQuery {
 func (_q *ModelQuery) Order(o ...model.OrderOption) *ModelQuery {
 	_q.order = append(_q.order, o...)
 	return _q
-}
-
-// QueryModelProbes chains the current query on the "model_probes" edge.
-func (_q *ModelQuery) QueryModelProbes() *ModelProbeQuery {
-	query := (&ModelProbeClient{config: _q.config}).Query()
-	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
-		if err := _q.prepareQuery(ctx); err != nil {
-			return nil, err
-		}
-		selector := _q.sqlQuery(ctx)
-		if err := selector.Err(); err != nil {
-			return nil, err
-		}
-		step := sqlgraph.NewStep(
-			sqlgraph.From(model.Table, model.FieldID, selector),
-			sqlgraph.To(modelprobe.Table, modelprobe.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, model.ModelProbesTable, model.ModelProbesColumn),
-		)
-		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
-		return fromU, nil
-	}
-	return query
 }
 
 // First returns the first Model entity from the query.
@@ -274,28 +248,16 @@ func (_q *ModelQuery) Clone() *ModelQuery {
 		return nil
 	}
 	return &ModelQuery{
-		config:          _q.config,
-		ctx:             _q.ctx.Clone(),
-		order:           append([]model.OrderOption{}, _q.order...),
-		inters:          append([]Interceptor{}, _q.inters...),
-		predicates:      append([]predicate.Model{}, _q.predicates...),
-		withModelProbes: _q.withModelProbes.Clone(),
+		config:     _q.config,
+		ctx:        _q.ctx.Clone(),
+		order:      append([]model.OrderOption{}, _q.order...),
+		inters:     append([]Interceptor{}, _q.inters...),
+		predicates: append([]predicate.Model{}, _q.predicates...),
 		// clone intermediate query.
 		sql:       _q.sql.Clone(),
 		path:      _q.path,
 		modifiers: append([]func(*sql.Selector){}, _q.modifiers...),
 	}
-}
-
-// WithModelProbes tells the query-builder to eager-load the nodes that are connected to
-// the "model_probes" edge. The optional arguments are used to configure the query builder of the edge.
-func (_q *ModelQuery) WithModelProbes(opts ...func(*ModelProbeQuery)) *ModelQuery {
-	query := (&ModelProbeClient{config: _q.config}).Query()
-	for _, opt := range opts {
-		opt(query)
-	}
-	_q.withModelProbes = query
-	return _q
 }
 
 // GroupBy is used to group vertices by one or more fields/columns.
@@ -380,11 +342,8 @@ func (_q *ModelQuery) prepareQuery(ctx context.Context) error {
 
 func (_q *ModelQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Model, error) {
 	var (
-		nodes       = []*Model{}
-		_spec       = _q.querySpec()
-		loadedTypes = [1]bool{
-			_q.withModelProbes != nil,
-		}
+		nodes = []*Model{}
+		_spec = _q.querySpec()
 	)
 	_spec.ScanValues = func(columns []string) ([]any, error) {
 		return (*Model).scanValues(nil, columns)
@@ -392,7 +351,6 @@ func (_q *ModelQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Model,
 	_spec.Assign = func(columns []string, values []any) error {
 		node := &Model{config: _q.config}
 		nodes = append(nodes, node)
-		node.Edges.loadedTypes = loadedTypes
 		return node.assignValues(columns, values)
 	}
 	if len(_q.modifiers) > 0 {
@@ -407,57 +365,12 @@ func (_q *ModelQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Model,
 	if len(nodes) == 0 {
 		return nodes, nil
 	}
-	if query := _q.withModelProbes; query != nil {
-		if err := _q.loadModelProbes(ctx, query, nodes,
-			func(n *Model) { n.Edges.ModelProbes = []*ModelProbe{} },
-			func(n *Model, e *ModelProbe) { n.Edges.ModelProbes = append(n.Edges.ModelProbes, e) }); err != nil {
-			return nil, err
-		}
-	}
-	for name, query := range _q.withNamedModelProbes {
-		if err := _q.loadModelProbes(ctx, query, nodes,
-			func(n *Model) { n.appendNamedModelProbes(name) },
-			func(n *Model, e *ModelProbe) { n.appendNamedModelProbes(name, e) }); err != nil {
-			return nil, err
-		}
-	}
 	for i := range _q.loadTotal {
 		if err := _q.loadTotal[i](ctx, nodes); err != nil {
 			return nil, err
 		}
 	}
 	return nodes, nil
-}
-
-func (_q *ModelQuery) loadModelProbes(ctx context.Context, query *ModelProbeQuery, nodes []*Model, init func(*Model), assign func(*Model, *ModelProbe)) error {
-	fks := make([]driver.Value, 0, len(nodes))
-	nodeids := make(map[int]*Model)
-	for i := range nodes {
-		fks = append(fks, nodes[i].ID)
-		nodeids[nodes[i].ID] = nodes[i]
-		if init != nil {
-			init(nodes[i])
-		}
-	}
-	if len(query.ctx.Fields) > 0 {
-		query.ctx.AppendFieldOnce(modelprobe.FieldModelID)
-	}
-	query.Where(predicate.ModelProbe(func(s *sql.Selector) {
-		s.Where(sql.InValues(s.C(model.ModelProbesColumn), fks...))
-	}))
-	neighbors, err := query.All(ctx)
-	if err != nil {
-		return err
-	}
-	for _, n := range neighbors {
-		fk := n.ModelID
-		node, ok := nodeids[fk]
-		if !ok {
-			return fmt.Errorf(`unexpected referenced foreign-key "model_id" returned %v for node %v`, fk, n.ID)
-		}
-		assign(node, n)
-	}
-	return nil
 }
 
 func (_q *ModelQuery) sqlCount(ctx context.Context) (int, error) {
@@ -551,20 +464,6 @@ func (_q *ModelQuery) sqlQuery(ctx context.Context) *sql.Selector {
 func (_q *ModelQuery) Modify(modifiers ...func(s *sql.Selector)) *ModelSelect {
 	_q.modifiers = append(_q.modifiers, modifiers...)
 	return _q.Select()
-}
-
-// WithNamedModelProbes tells the query-builder to eager-load the nodes that are connected to the "model_probes"
-// edge with the given name. The optional arguments are used to configure the query builder of the edge.
-func (_q *ModelQuery) WithNamedModelProbes(name string, opts ...func(*ModelProbeQuery)) *ModelQuery {
-	query := (&ModelProbeClient{config: _q.config}).Query()
-	for _, opt := range opts {
-		opt(query)
-	}
-	if _q.withNamedModelProbes == nil {
-		_q.withNamedModelProbes = make(map[string]*ModelProbeQuery)
-	}
-	_q.withNamedModelProbes[name] = query
-	return _q
 }
 
 // ModelGroupBy is the group-by builder for Model entities.

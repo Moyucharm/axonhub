@@ -920,6 +920,24 @@ models:
   PublicStatusRange:
     model:
       - github.com/looplj/axonhub/internal/server/biz.PublicStatusRange
+  PublicStatusAliasRedirect:
+    model:
+      - github.com/looplj/axonhub/internal/server/biz.PublicStatusAliasRedirect
+  PublicStatusAliasRedirectInput:
+    model:
+      - github.com/looplj/axonhub/internal/server/biz.PublicStatusAliasRedirect
+  PublicStatusAutoConfig:
+    model:
+      - github.com/looplj/axonhub/internal/server/biz.PublicStatusAutoConfig
+  PublicStatusAutoConfigInput:
+    model:
+      - github.com/looplj/axonhub/internal/server/biz.PublicStatusAutoConfig
+  PublicStatusSettings:
+    model:
+      - github.com/looplj/axonhub/internal/server/biz.PublicStatusSettings
+  UpdatePublicStatusSettingsInput:
+    model:
+      - github.com/looplj/axonhub/internal/server/biz.UpdatePublicStatusSettingsInput
   AutoSyncFrequency:
     model:
       - github.com/looplj/axonhub/internal/server/biz.AutoSyncFrequency

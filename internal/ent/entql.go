@@ -441,7 +441,7 @@ var schemaGraph = func() *sqlgraph.Schema {
 		},
 		Type: "ModelProbe",
 		Fields: map[string]*sqlgraph.FieldSpec{
-			modelprobe.FieldModelID:               {Type: field.TypeInt, Column: modelprobe.FieldModelID},
+			modelprobe.FieldProbeKey:              {Type: field.TypeString, Column: modelprobe.FieldProbeKey},
 			modelprobe.FieldTotalRequestCount:     {Type: field.TypeInt, Column: modelprobe.FieldTotalRequestCount},
 			modelprobe.FieldSuccessRequestCount:   {Type: field.TypeInt, Column: modelprobe.FieldSuccessRequestCount},
 			modelprobe.FieldAvgTokensPerSecond:    {Type: field.TypeFloat64, Column: modelprobe.FieldAvgTokensPerSecond},
@@ -1216,30 +1216,6 @@ var schemaGraph = func() *sqlgraph.Schema {
 		},
 		"Invitation",
 		"Project",
-	)
-	graph.MustAddE(
-		"model_probes",
-		&sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   model.ModelProbesTable,
-			Columns: []string{model.ModelProbesColumn},
-			Bidi:    false,
-		},
-		"Model",
-		"ModelProbe",
-	)
-	graph.MustAddE(
-		"model",
-		&sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   modelprobe.ModelTable,
-			Columns: []string{modelprobe.ModelColumn},
-			Bidi:    false,
-		},
-		"ModelProbe",
-		"Model",
 	)
 	graph.MustAddE(
 		"user",
@@ -3694,20 +3670,6 @@ func (f *ModelFilter) WhereRemark(p entql.StringP) {
 	f.Where(p.Field(model.FieldRemark))
 }
 
-// WhereHasModelProbes applies a predicate to check if query has an edge model_probes.
-func (f *ModelFilter) WhereHasModelProbes() {
-	f.Where(entql.HasEdge("model_probes"))
-}
-
-// WhereHasModelProbesWith applies a predicate to check if query has an edge model_probes with a given conditions (other predicates).
-func (f *ModelFilter) WhereHasModelProbesWith(preds ...predicate.ModelProbe) {
-	f.Where(entql.HasEdgeWith("model_probes", sqlgraph.WrapFunc(func(s *sql.Selector) {
-		for _, p := range preds {
-			p(s)
-		}
-	})))
-}
-
 // addPredicate implements the predicateAdder interface.
 func (_q *ModelProbeQuery) addPredicate(pred func(s *sql.Selector)) {
 	_q.predicates = append(_q.predicates, pred)
@@ -3748,9 +3710,9 @@ func (f *ModelProbeFilter) WhereID(p entql.IntP) {
 	f.Where(p.Field(modelprobe.FieldID))
 }
 
-// WhereModelID applies the entql int predicate on the model_id field.
-func (f *ModelProbeFilter) WhereModelID(p entql.IntP) {
-	f.Where(p.Field(modelprobe.FieldModelID))
+// WhereProbeKey applies the entql string predicate on the probe_key field.
+func (f *ModelProbeFilter) WhereProbeKey(p entql.StringP) {
+	f.Where(p.Field(modelprobe.FieldProbeKey))
 }
 
 // WhereTotalRequestCount applies the entql int predicate on the total_request_count field.
@@ -3776,20 +3738,6 @@ func (f *ModelProbeFilter) WhereAvgTimeToFirstTokenMs(p entql.Float64P) {
 // WhereTimestamp applies the entql int64 predicate on the timestamp field.
 func (f *ModelProbeFilter) WhereTimestamp(p entql.Int64P) {
 	f.Where(p.Field(modelprobe.FieldTimestamp))
-}
-
-// WhereHasModel applies a predicate to check if query has an edge model.
-func (f *ModelProbeFilter) WhereHasModel() {
-	f.Where(entql.HasEdge("model"))
-}
-
-// WhereHasModelWith applies a predicate to check if query has an edge model with a given conditions (other predicates).
-func (f *ModelProbeFilter) WhereHasModelWith(preds ...predicate.Model) {
-	f.Where(entql.HasEdgeWith("model", sqlgraph.WrapFunc(func(s *sql.Selector) {
-		for _, p := range preds {
-			p(s)
-		}
-	})))
 }
 
 // addPredicate implements the predicateAdder interface.

@@ -8,7 +8,6 @@ import (
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
-	"github.com/looplj/axonhub/internal/ent/model"
 	"github.com/looplj/axonhub/internal/ent/modelprobe"
 )
 
@@ -17,8 +16,8 @@ type ModelProbe struct {
 	config `json:"-"`
 	// ID of the ent.
 	ID int `json:"id,omitempty"`
-	// ModelID holds the value of the "model_id" field.
-	ModelID int `json:"model_id,omitempty"`
+	// ProbeKey holds the value of the "probe_key" field.
+	ProbeKey string `json:"probe_key,omitempty"`
 	// TotalRequestCount holds the value of the "total_request_count" field.
 	TotalRequestCount int `json:"total_request_count,omitempty"`
 	// SuccessRequestCount holds the value of the "success_request_count" field.
@@ -28,33 +27,8 @@ type ModelProbe struct {
 	// AvgTimeToFirstTokenMs holds the value of the "avg_time_to_first_token_ms" field.
 	AvgTimeToFirstTokenMs *float64 `json:"avg_time_to_first_token_ms,omitempty"`
 	// Timestamp holds the value of the "timestamp" field.
-	Timestamp int64 `json:"timestamp,omitempty"`
-	// Edges holds the relations/edges for other nodes in the graph.
-	// The values are being populated by the ModelProbeQuery when eager-loading is set.
-	Edges        ModelProbeEdges `json:"edges"`
+	Timestamp    int64 `json:"timestamp,omitempty"`
 	selectValues sql.SelectValues
-}
-
-// ModelProbeEdges holds the relations/edges for other nodes in the graph.
-type ModelProbeEdges struct {
-	// Model holds the value of the model edge.
-	Model *Model `json:"model,omitempty"`
-	// loadedTypes holds the information for reporting if a
-	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [1]bool
-	// totalCount holds the count of the edges above.
-	totalCount [1]map[string]int
-}
-
-// ModelOrErr returns the Model value or an error if the edge
-// was not loaded in eager-loading, or loaded but was not found.
-func (e ModelProbeEdges) ModelOrErr() (*Model, error) {
-	if e.Model != nil {
-		return e.Model, nil
-	} else if e.loadedTypes[0] {
-		return nil, &NotFoundError{label: model.Label}
-	}
-	return nil, &NotLoadedError{edge: "model"}
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -64,8 +38,10 @@ func (*ModelProbe) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case modelprobe.FieldAvgTokensPerSecond, modelprobe.FieldAvgTimeToFirstTokenMs:
 			values[i] = new(sql.NullFloat64)
-		case modelprobe.FieldID, modelprobe.FieldModelID, modelprobe.FieldTotalRequestCount, modelprobe.FieldSuccessRequestCount, modelprobe.FieldTimestamp:
+		case modelprobe.FieldID, modelprobe.FieldTotalRequestCount, modelprobe.FieldSuccessRequestCount, modelprobe.FieldTimestamp:
 			values[i] = new(sql.NullInt64)
+		case modelprobe.FieldProbeKey:
+			values[i] = new(sql.NullString)
 		default:
 			values[i] = new(sql.UnknownType)
 		}
@@ -87,11 +63,11 @@ func (_m *ModelProbe) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field id", value)
 			}
 			_m.ID = int(value.Int64)
-		case modelprobe.FieldModelID:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field model_id", values[i])
+		case modelprobe.FieldProbeKey:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field probe_key", values[i])
 			} else if value.Valid {
-				_m.ModelID = int(value.Int64)
+				_m.ProbeKey = value.String
 			}
 		case modelprobe.FieldTotalRequestCount:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -138,11 +114,6 @@ func (_m *ModelProbe) Value(name string) (ent.Value, error) {
 	return _m.selectValues.Get(name)
 }
 
-// QueryModel queries the "model" edge of the ModelProbe entity.
-func (_m *ModelProbe) QueryModel() *ModelQuery {
-	return NewModelProbeClient(_m.config).QueryModel(_m)
-}
-
 // Update returns a builder for updating this ModelProbe.
 // Note that you need to call ModelProbe.Unwrap() before calling this method if this ModelProbe
 // was returned from a transaction, and the transaction was committed or rolled back.
@@ -166,8 +137,8 @@ func (_m *ModelProbe) String() string {
 	var builder strings.Builder
 	builder.WriteString("ModelProbe(")
 	builder.WriteString(fmt.Sprintf("id=%v, ", _m.ID))
-	builder.WriteString("model_id=")
-	builder.WriteString(fmt.Sprintf("%v", _m.ModelID))
+	builder.WriteString("probe_key=")
+	builder.WriteString(_m.ProbeKey)
 	builder.WriteString(", ")
 	builder.WriteString("total_request_count=")
 	builder.WriteString(fmt.Sprintf("%v", _m.TotalRequestCount))

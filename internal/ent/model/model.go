@@ -10,7 +10,6 @@ import (
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
-	"entgo.io/ent/dialect/sql/sqlgraph"
 )
 
 const (
@@ -44,17 +43,8 @@ const (
 	FieldStatus = "status"
 	// FieldRemark holds the string denoting the remark field in the database.
 	FieldRemark = "remark"
-	// EdgeModelProbes holds the string denoting the model_probes edge name in mutations.
-	EdgeModelProbes = "model_probes"
 	// Table holds the table name of the model in the database.
 	Table = "models"
-	// ModelProbesTable is the table that holds the model_probes relation/edge.
-	ModelProbesTable = "model_probes"
-	// ModelProbesInverseTable is the table name for the ModelProbe entity.
-	// It exists in this package in order to avoid circular dependency with the "modelprobe" package.
-	ModelProbesInverseTable = "model_probes"
-	// ModelProbesColumn is the table column denoting the model_probes relation/edge.
-	ModelProbesColumn = "model_id"
 )
 
 // Columns holds all SQL columns for model fields.
@@ -221,27 +211,6 @@ func ByStatus(opts ...sql.OrderTermOption) OrderOption {
 // ByRemark orders the results by the remark field.
 func ByRemark(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRemark, opts...).ToFunc()
-}
-
-// ByModelProbesCount orders the results by model_probes count.
-func ByModelProbesCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newModelProbesStep(), opts...)
-	}
-}
-
-// ByModelProbes orders the results by model_probes terms.
-func ByModelProbes(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newModelProbesStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-func newModelProbesStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(ModelProbesInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, ModelProbesTable, ModelProbesColumn),
-	)
 }
 
 // MarshalGQL implements graphql.Marshaler interface.
