@@ -3,7 +3,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { isPublicStatusPath, shouldRedirectUnauthorizedToSignIn } from '../../../lib/auth-redirect.ts';
-import { buildModelSettings } from '../../models/data/settings.ts';
+import {
+  MAX_MODEL_ALIASES,
+  MAX_MODEL_ALIAS_LENGTH,
+  buildModelSettings,
+  normalizeModelAliases,
+} from '../../models/data/settings.ts';
 import {
   hasActiveLocalSessionToken,
   hasLocalWriteChannelsScope,
@@ -91,25 +96,39 @@ test('local session helpers validate JWT expiry, system scopes, and console land
   );
 });
 
-test('buildModelSettings preserves publicAvailabilityEnabled and normalizes routing policies', () => {
+test('buildModelSettings preserves publicAvailabilityEnabled, aliases, and normalizes routing policies', () => {
   const existing = {
     disableDeveloperSettingsInheritance: true,
     associations: [{ type: 'model', priority: 0, disabled: false, modelId: { modelId: 'gpt-5' } }],
     loadBalancerStrategy: 'system_default',
     traceStickyMode: 'system_default',
     publicAvailabilityEnabled: true,
+    aliases: ['gpt-5-latest', 'gpt-5-alias'],
   };
 
-  // Patching unrelated settings preserves publicAvailabilityEnabled: true.
+  // Patching unrelated settings preserves publicAvailabilityEnabled and aliases.
   const preserved = buildModelSettings(existing, { loadBalancerStrategy: 'failover' });
   assert.equal(preserved.publicAvailabilityEnabled, true);
+  assert.deepEqual(preserved.aliases, ['gpt-5-latest', 'gpt-5-alias']);
   assert.equal(preserved.loadBalancerStrategy, 'failover');
   assert.equal(preserved.traceStickyMode, 'default');
   assert.equal(preserved.disableDeveloperSettingsInheritance, true);
 
-  // Explicit false overrides preserved value.
-  const disabled = buildModelSettings(existing, { publicAvailabilityEnabled: false });
+  // Explicit false and empty aliases override preserved values.
+  const disabled = buildModelSettings(existing, { publicAvailabilityEnabled: false, aliases: [] });
   assert.equal(disabled.publicAvailabilityEnabled, false);
+  assert.deepEqual(disabled.aliases, []);
+
+  // normalizeModelAliases trims, deduplicates, removes primary modelID, and enforces length/count caps.
+  assert.deepEqual(
+    normalizeModelAliases([' deepseek-v4.1-flash ', 'deepseek-flash', '', 'deepseek-v4.1-flash'], 'deepseek-flash'),
+    ['deepseek-v4.1-flash']
+  );
+  const tooLong = 'a'.repeat(MAX_MODEL_ALIAS_LENGTH + 1);
+  const maxLen = 'b'.repeat(MAX_MODEL_ALIAS_LENGTH);
+  assert.deepEqual(normalizeModelAliases([tooLong, maxLen], 'primary'), [maxLen]);
+  const manyAliases = Array.from({ length: MAX_MODEL_ALIASES + 5 }, (_, i) => `alias-${i}`);
+  assert.equal(normalizeModelAliases(manyAliases, 'primary').length, MAX_MODEL_ALIASES);
 
   // Empty defaults remain valid.
   const defaults = buildModelSettings();
@@ -119,6 +138,7 @@ test('buildModelSettings preserves publicAvailabilityEnabled and normalizes rout
     loadBalancerStrategy: 'default',
     traceStickyMode: 'default',
     publicAvailabilityEnabled: false,
+    aliases: [],
   });
 });
 

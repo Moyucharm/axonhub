@@ -40,6 +40,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/model"
 	"github.com/looplj/axonhub/internal/ent/modelprobe"
 	"github.com/looplj/axonhub/internal/log"
+	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/pkg/xcontext"
 	"github.com/looplj/axonhub/internal/pkg/xtime"
 	"github.com/looplj/axonhub/internal/server/scheduler"
@@ -324,11 +325,14 @@ func buildPublicModelRouteIndex(
 		if m == nil {
 			continue
 		}
-		if m.ModelID != "" {
-			idx.enabledModelsByModelID[m.ModelID] = m
-		}
-		if norm := NormalizeAutoModelID(m.ModelID); norm != "" {
-			idx.enabledCardNormIDs[norm] = struct{}{}
+		for _, entryID := range objects.ModelEntryIDs(m.ModelID, m.Settings) {
+			// Primary modelID always takes precedence over any alias.
+			if entryID == m.ModelID || idx.enabledModelsByModelID[entryID] == nil {
+				idx.enabledModelsByModelID[entryID] = m
+			}
+			if norm := NormalizeAutoModelID(entryID); norm != "" {
+				idx.enabledCardNormIDs[norm] = struct{}{}
+			}
 		}
 
 		associations := EffectiveModelAssociations(systemModelSettings, m)
@@ -1032,23 +1036,25 @@ func (svc *ModelProbeService) loadPublicModelStatus(ctx context.Context, now tim
 		if m == nil {
 			continue
 		}
-		normID := NormalizeAutoModelID(m.ModelID)
+		entryIDs := objects.ModelEntryIDs(m.ModelID, m.Settings)
 		if m.Settings.IsPublicAvailabilityEnabled() {
 			publicModels = append(publicModels, m)
-			if m.ModelID != "" {
-				publicCardByExactID[m.ModelID] = m
-			}
-			if normID != "" {
-				if _, exists := publicCardByNormID[normID]; !exists {
-					publicCardByNormID[normID] = m
+			for _, entryID := range entryIDs {
+				if entryID == m.ModelID || publicCardByExactID[entryID] == nil {
+					publicCardByExactID[entryID] = m
+				}
+				if normID := NormalizeAutoModelID(entryID); normID != "" {
+					if _, exists := publicCardByNormID[normID]; !exists || entryID == m.ModelID {
+						publicCardByNormID[normID] = m
+					}
 				}
 			}
 		} else {
-			if m.ModelID != "" {
-				hiddenCardByExactID[m.ModelID] = struct{}{}
-			}
-			if normID != "" {
-				hiddenCardByNormID[normID] = struct{}{}
+			for _, entryID := range entryIDs {
+				hiddenCardByExactID[entryID] = struct{}{}
+				if normID := NormalizeAutoModelID(entryID); normID != "" {
+					hiddenCardByNormID[normID] = struct{}{}
+				}
 			}
 		}
 	}
@@ -1102,8 +1108,10 @@ func (svc *ModelProbeService) loadPublicModelStatus(ctx context.Context, now tim
 		}
 		for _, m := range publicModels {
 			addKey(modelCardProbeKey(m.ID))
-			if autoKey, ok := autoModelProbeKey(NormalizeAutoModelID(m.ModelID)); ok {
-				addKey(autoKey)
+			for _, entryID := range objects.ModelEntryIDs(m.ModelID, m.Settings) {
+				if autoKey, ok := autoModelProbeKey(NormalizeAutoModelID(entryID)); ok {
+					addKey(autoKey)
+				}
 			}
 		}
 		for fromNorm := range redirectMap {

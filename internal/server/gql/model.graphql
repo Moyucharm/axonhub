@@ -42,6 +42,7 @@ type ModelSettings {
   loadBalancerStrategy: String!
   traceStickyMode: String!
   publicAvailabilityEnabled: Boolean! @goField(forceResolver: true)
+  aliases: [String!]! @goField(forceResolver: true)
 }
 
 type ModelAssociation {
@@ -141,6 +142,7 @@ input ModelSettingsInput {
   loadBalancerStrategy: String
   traceStickyMode: String
   publicAvailabilityEnabled: Boolean
+  aliases: [String!]
 }
 
 input ModelAssociationInput {

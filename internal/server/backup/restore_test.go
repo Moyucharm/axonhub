@@ -939,3 +939,42 @@ func TestBackupService_Restore_LegacyZenForcesChat(t *testing.T) {
 		})
 	}
 }
+
+func TestBackupService_Restore_NormalizesModelIDAndAliases(t *testing.T) {
+	client, service, ctx := setupBackupTest(t)
+	defer client.Close()
+
+	data, err := json.Marshal(BackupData{
+		Version: BackupVersion,
+		Models: []*BackupModel{
+			{
+				Model: ent.Model{
+					Developer: "deepseek",
+					ModelID:   "  deepseek-flash  ",
+					Type:      model.TypeChat,
+					Name:      "DeepSeek Flash",
+					Icon:      "DeepSeek",
+					Group:     "deepseek",
+					Status:    model.StatusEnabled,
+					ModelCard: &objects.ModelCard{},
+					Settings: &objects.ModelSettings{
+						Aliases: []string{" deepseek-v4.1-flash ", "deepseek-flash", "", "deepseek-v4.1-flash"},
+					},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	err = service.Restore(ctx, bytes.NewReader(data), RestoreOptions{
+		IncludeModels:         true,
+		ModelConflictStrategy: ConflictStrategyError,
+	})
+	require.NoError(t, err)
+
+	restored, err := client.Model.Query().Where(model.ModelID("deepseek-flash")).Only(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "deepseek-flash", restored.ModelID)
+	require.NotNil(t, restored.Settings)
+	require.Equal(t, []string{"deepseek-v4.1-flash"}, restored.Settings.Aliases)
+}

@@ -1,4 +1,4 @@
-// 职责: 使用与 API key 相同的 IndexedCache 按 model ID 缓存完整 Model 实体。
+// 职责: 使用与 API key 相同的 IndexedCache 按 model ID 缓存完整 Model 实体，并维护独立于 TTL 的入口别名 O(1) 映射与多实例同步。
 // 关联文件:
 //
 //	internal/server/biz/api_key.go
@@ -8,7 +8,8 @@
 //
 // 注意事项:
 //
-//	缓存实体只读；事务读取绕过缓存，提交后才失效并广播新旧键。
+//	缓存实体只读；事务读取绕过缓存，同一事务内多次模型写操作合并为一次提交后失效与别名刷新。
+//	activeEntries 与 aliasToPrimary 独立于 IndexedCache TTL 维护，避免过期清理导致未修改模型的别名丢失。
 //	增量读取包含软删除记录；列表不能用可能过期或尚未加载完整的 GetAll 代替数据库查询。
 
 package biz
@@ -17,10 +18,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"entgo.io/ent/dialect"
 	"go.uber.org/fx"
 
 	"github.com/looplj/axonhub/internal/authz"
@@ -40,13 +44,29 @@ type ModelCacheServiceParams struct {
 	CacheConfig xcache.Config
 }
 
+type modelAliasRecord struct {
+	primaryID string
+	aliases   []string
+}
+
+type pendingModelInvalidation struct {
+	keys []string
+}
+
 // ModelCacheService shares immutable Model entities between routing and pricing.
 type ModelCacheService struct {
-	db       *ent.Client
-	cacheMu  sync.Mutex
-	cache    *live.IndexedCache[string, *ent.Model]
-	notifier watcher.Notifier[live.CacheEvent[string]]
-	stopped  atomic.Bool
+	db                *ent.Client
+	cacheMu           sync.Mutex
+	cache             *live.IndexedCache[string, *ent.Model]
+	refreshMu         sync.Mutex
+	aliasMu           sync.Mutex
+	aliasPublishedGen atomic.Uint64
+	activeEntries     map[int]modelAliasRecord
+	aliasToPrimary    atomic.Pointer[map[string]string]
+	txBatchMu         sync.Mutex
+	txBatches         map[dialect.Driver]*pendingModelInvalidation
+	notifier          watcher.Notifier[live.CacheEvent[string]]
+	stopped           atomic.Bool
 }
 
 func NewModelCacheService(params ModelCacheServiceParams) *ModelCacheService {
@@ -67,7 +87,14 @@ func NewModelCacheService(params ModelCacheServiceParams) *ModelCacheService {
 	if ttl == 0 {
 		ttl = 5 * time.Minute
 	}
-	svc := &ModelCacheService{db: params.Ent, notifier: notifier}
+	svc := &ModelCacheService{
+		db:            params.Ent,
+		activeEntries: make(map[int]modelAliasRecord),
+		txBatches:     make(map[dialect.Driver]*pendingModelInvalidation),
+		notifier:      notifier,
+	}
+	emptyAliases := make(map[string]string)
+	svc.aliasToPrimary.Store(&emptyAliases)
 	svc.initCache(svc.options(ttl))
 	if err := svc.cache.Load(context.Background()); err != nil {
 		svc.Stop()
@@ -100,13 +127,57 @@ func NewModelCacheService(params ModelCacheServiceParams) *ModelCacheService {
 				keys = append(keys, key)
 			}
 			if tx, txErr := m.Tx(); txErr == nil {
-				ctx = ent.NewTxContext(ctx, tx)
+				svc.queueTxInvalidation(ctx, tx, keys)
+			} else if tx := ent.TxFromContext(ctx); tx != nil {
+				svc.queueTxInvalidation(ctx, tx, keys)
+			} else {
+				svc.invalidate(context.WithoutCancel(ctx), keys)
 			}
-			runAfterCommit(ctx, func(ctx context.Context) { svc.invalidate(ctx, keys) })
 			return value, nil
 		})
 	})
 	return svc
+}
+
+// queueTxInvalidation coalesces all model mutations inside one transaction (e.g. bulk create or backup restore)
+// into a single post-commit cache invalidation, alias refresh, and watcher broadcast.
+// Keyed by tx.Client().Driver() because Ent's ModelMutation.Tx() allocates a fresh *ent.Tx wrapper per call
+// while sharing the same underlying txDriver across the transaction.
+func (s *ModelCacheService) queueTxInvalidation(ctx context.Context, tx *ent.Tx, keys []string) {
+	callbackCtx := context.WithoutCancel(ctx)
+	txKey := tx.Client().Driver()
+	s.txBatchMu.Lock()
+	if s.txBatches == nil {
+		s.txBatches = make(map[dialect.Driver]*pendingModelInvalidation)
+	}
+	batch, exists := s.txBatches[txKey]
+	if !exists {
+		batch = &pendingModelInvalidation{}
+		s.txBatches[txKey] = batch
+		tx.OnCommit(func(next ent.Committer) ent.Committer {
+			return ent.CommitFunc(func(commitCtx context.Context, committedTx *ent.Tx) error {
+				err := next.Commit(commitCtx, committedTx)
+				s.txBatchMu.Lock()
+				pending := s.txBatches[txKey]
+				delete(s.txBatches, txKey)
+				s.txBatchMu.Unlock()
+				if err == nil && pending != nil {
+					s.invalidate(callbackCtx, pending.keys)
+				}
+				return err
+			})
+		})
+		tx.OnRollback(func(next ent.Rollbacker) ent.Rollbacker {
+			return ent.RollbackFunc(func(rollbackCtx context.Context, rolledBackTx *ent.Tx) error {
+				s.txBatchMu.Lock()
+				delete(s.txBatches, txKey)
+				s.txBatchMu.Unlock()
+				return next.Rollback(rollbackCtx, rolledBackTx)
+			})
+		})
+	}
+	batch.keys = append(batch.keys, keys...)
+	s.txBatchMu.Unlock()
 }
 
 func (s *ModelCacheService) initCache(options live.IndexedOptions[string, *ent.Model]) {
@@ -141,6 +212,7 @@ func (s *ModelCacheService) loadOne(ctx context.Context, key string) (*ent.Model
 }
 
 func (s *ModelCacheService) loadSince(ctx context.Context, since time.Time) ([]*ent.Model, time.Time, error) {
+	startGen := s.aliasPublishedGen.Load()
 	items, err := authz.RunAsHost(ctx, s.db, "model-cache-refresh", func(ctx context.Context) ([]*ent.Model, error) {
 		query := s.db.Model.Query().Order(ent.Asc(model.FieldID))
 		if !since.IsZero() {
@@ -171,7 +243,70 @@ func (s *ModelCacheService) loadSince(ctx context.Context, since time.Time) ([]*
 			}
 		}
 	}
+
+	// Update TTL-independent activeEntries instead of reading from cache.GetAll(),
+	// so expired cache entries never erase aliases of unchanged models.
+	s.applyAliasDelta(items, since.IsZero(), startGen)
 	return items, latest, nil
+}
+
+func (s *ModelCacheService) applyAliasDelta(items []*ent.Model, fullSnapshot bool, startGen uint64) {
+	if !fullSnapshot && len(items) == 0 {
+		return
+	}
+
+	s.aliasMu.Lock()
+	defer s.aliasMu.Unlock()
+
+	// Do not let a slower snapshot overwrite a newer full refresh published concurrently.
+	if s.aliasPublishedGen.Load() != startGen {
+		return
+	}
+
+	if fullSnapshot || s.activeEntries == nil {
+		s.activeEntries = make(map[int]modelAliasRecord, len(items))
+	}
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if item.DeletedAt != 0 {
+			delete(s.activeEntries, item.ID)
+			continue
+		}
+		s.activeEntries[item.ID] = modelAliasRecord{
+			primaryID: item.ModelID,
+			aliases:   item.Settings.NormalizedAliases(item.ModelID),
+		}
+	}
+	s.publishAliasMapLocked()
+}
+
+func (s *ModelCacheService) publishAliasMapLocked() {
+	ids := make([]int, 0, len(s.activeEntries))
+	primaries := make(map[string]struct{}, len(s.activeEntries))
+	for id, rec := range s.activeEntries {
+		ids = append(ids, id)
+		if trimmed := strings.TrimSpace(rec.primaryID); trimmed != "" {
+			primaries[trimmed] = struct{}{}
+		}
+	}
+	slices.Sort(ids)
+
+	next := make(map[string]string)
+	for _, id := range ids {
+		rec := s.activeEntries[id]
+		for _, alias := range rec.aliases {
+			if _, isPrimary := primaries[alias]; isPrimary {
+				continue
+			}
+			if _, exists := next[alias]; !exists {
+				next[alias] = rec.primaryID
+			}
+		}
+	}
+	s.aliasToPrimary.Store(&next)
+	s.aliasPublishedGen.Add(1)
 }
 
 func (s *ModelCacheService) mutationKeys(ctx context.Context, m *ent.ModelMutation) ([]string, error) {
@@ -203,22 +338,121 @@ func (s *ModelCacheService) invalidate(ctx context.Context, keys []string) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	s.refreshAliasIndex(ctx, true, 0)
 	if err := s.notifier.Notify(ctx, live.NewInvalidateKeysEvent(keys...)); err != nil {
 		log.Warn(ctx, "model cache watcher notify failed", log.Cause(err))
 	}
+	// Trigger debounced incremental refresh on remote instances so their alias indices converge promptly.
+	if err := s.notifier.Notify(ctx, live.NewRefreshEvent[string](time.Time{})); err != nil {
+		log.Warn(ctx, "model cache watcher refresh notify failed", log.Cause(err))
+	}
+}
+
+// refreshAliasIndex reloads active model alias mappings serially.
+// When force is false, concurrent callers observing the same observedGen share a single DB query.
+func (s *ModelCacheService) refreshAliasIndex(ctx context.Context, force bool, observedGen uint64) {
+	if s.stopped.Load() || s.db == nil {
+		return
+	}
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	if !force && s.aliasPublishedGen.Load() > observedGen {
+		return
+	}
+
+	models, err := authz.RunAsHost(ctx, s.db, "model-cache-alias-refresh", func(hostCtx context.Context) ([]*ent.Model, error) {
+		return s.db.Model.Query().
+			Select(model.FieldID, model.FieldModelID, model.FieldSettings).
+			Order(ent.Asc(model.FieldID)).
+			All(hostCtx)
+	})
+	if err != nil {
+		log.Warn(ctx, "model cache alias index refresh failed", log.Cause(err))
+		return
+	}
+
+	s.aliasMu.Lock()
+	s.activeEntries = make(map[int]modelAliasRecord, len(models))
+	for _, m := range models {
+		if m == nil || m.DeletedAt != 0 {
+			continue
+		}
+		s.activeEntries[m.ID] = modelAliasRecord{
+			primaryID: m.ModelID,
+			aliases:   m.Settings.NormalizedAliases(m.ModelID),
+		}
+	}
+	s.publishAliasMapLocked()
+	s.aliasMu.Unlock()
 }
 
 // get is an internal host lookup; public entry points must authorize callers.
+// It resolves both primary ModelIDs and configured entry aliases in O(1) without extra SQL on the hot path.
 func (s *ModelCacheService) get(ctx context.Context, client *ent.Client, id string) (*ent.Model, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if ent.TxFromContext(ctx) != nil || client != s.db {
-		return client.Model.Query().Where(model.ModelID(id)).First(ctx)
+		return getModelByEntryIDDirect(ctx, client, id)
 	}
+
+	observedGen := s.aliasPublishedGen.Load()
+	if aliasMap := s.aliasToPrimary.Load(); aliasMap != nil {
+		if primaryID, ok := (*aliasMap)[id]; ok {
+			item, err := s.cache.Get(ctx, primaryID)
+			if err == nil && item.Settings.HasAlias(item.ModelID, id) {
+				return item, nil
+			}
+			if err != nil && !errors.Is(err, live.ErrKeyNotFound) {
+				return nil, err
+			}
+
+			// Stale alias mapping (card deleted/renamed or alias moved remotely): refresh once and do one bounded retry.
+			s.refreshAliasIndex(ctx, false, observedGen)
+			if refreshedMap := s.aliasToPrimary.Load(); refreshedMap != nil {
+				if newPrimary, stillAlias := (*refreshedMap)[id]; stillAlias {
+					if newPrimary != primaryID {
+						retryItem, retryErr := s.cache.Get(ctx, newPrimary)
+						if retryErr == nil && retryItem.Settings.HasAlias(retryItem.ModelID, id) {
+							return retryItem, nil
+						}
+						if retryErr != nil && !errors.Is(retryErr, live.ErrKeyNotFound) {
+							return nil, retryErr
+						}
+					}
+					return nil, &ent.NotFoundError{}
+				}
+			}
+		}
+	}
+
 	item, err := s.cache.Get(ctx, id)
 	if errors.Is(err, live.ErrKeyNotFound) {
 		return nil, &ent.NotFoundError{}
 	}
 	return item, err
+}
+
+func getModelByEntryIDDirect(ctx context.Context, client *ent.Client, id string) (*ent.Model, error) {
+	item, err := client.Model.Query().Where(model.ModelID(id)).First(ctx)
+	if err == nil {
+		return item, nil
+	}
+	if !ent.IsNotFound(err) {
+		return nil, err
+	}
+
+	candidates, listErr := client.Model.Query().
+		Order(ent.Asc(model.FieldID)).
+		All(ctx)
+	if listErr != nil {
+		return nil, listErr
+	}
+	for _, m := range candidates {
+		if m != nil && m.Settings.HasAlias(m.ModelID, id) {
+			return m, nil
+		}
+	}
+	return nil, &ent.NotFoundError{}
 }

@@ -258,19 +258,39 @@ func (svc *ModelService) updateCatalogPrices(ctx context.Context, source string,
 	return db.Model.UpdateOneID(current.ID).SetModelCard(&next).Exec(ctx)
 }
 
-// Serialize catalog creates before checking both model IDs and aliases stored in JSON.
-func claimCatalogModelIDs(ctx context.Context, db *ent.Client, ids []string) error {
-	_, err := authz.RunAsHost(ctx, db, "serialize-catalog-import", func(hostCtx context.Context) (struct{}, error) {
-		return struct{}{}, db.System.Create().SetKey("model_catalog_import_lock").SetValue(uuid.NewString()).
-			OnConflictColumns(system.FieldKey).UpdateValue().Exec(hostCtx)
+// acquireModelEntryWriteLock serializes model entry ID/alias uniqueness checks and writes
+// across CreateModel, BulkCreateModels, UpdateModel, and catalog imports.
+func acquireModelEntryWriteLock(ctx context.Context, db *ent.Client) error {
+	_, err := authz.RunAsHost(ctx, db, "serialize-model-entry-write", func(hostCtx context.Context) (struct{}, error) {
+		if tx := ent.TxFromContext(ctx); tx != nil {
+			hostCtx = ent.NewTxContext(hostCtx, tx)
+		}
+		return struct{}{}, ent.FromContext(hostCtx).System.Create().
+			SetKey("model_catalog_import_lock").
+			SetValue(uuid.NewString()).
+			OnConflictColumns(system.FieldKey).
+			UpdateValue().
+			Exec(hostCtx)
 	})
 	if err != nil {
+		return fmt.Errorf("acquire model entry write lock: %w", err)
+	}
+	return nil
+}
+
+// Serialize catalog creates before checking both model IDs and aliases stored in JSON.
+func claimCatalogModelIDs(ctx context.Context, db *ent.Client, ids []string) error {
+	if err := acquireModelEntryWriteLock(ctx, db); err != nil {
 		return fmt.Errorf("claim catalog import: %w", err)
 	}
 	query := db.Model.Query().Where(func(s *sql.Selector) {
 		predicates := []*sql.Predicate{sql.In(s.C(model.FieldModelID), lo.ToAnySlice(ids)...)}
 		for _, id := range ids {
-			predicates = append(predicates, sqljson.ValueContains(s.C(model.FieldModelCard), id, sqljson.Path("catalogAliases")))
+			predicates = append(
+				predicates,
+				sqljson.ValueContains(s.C(model.FieldModelCard), id, sqljson.Path("catalogAliases")),
+				sqljson.ValueContains(s.C(model.FieldSettings), id, sqljson.Path("aliases")),
+			)
 		}
 		s.Where(sql.Or(predicates...))
 		if db.Driver().Dialect() == dialect.MySQL {

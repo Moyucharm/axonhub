@@ -1,5 +1,12 @@
 package objects
 
+import "strings"
+
+const (
+	MaxModelAliases     = 50
+	MaxModelAliasLength = 256
+)
+
 type ModelCardReasoning struct {
 	Supported bool `json:"supported"`
 	Default   bool `json:"default"`
@@ -57,11 +64,66 @@ type ModelSettings struct {
 	LoadBalancerStrategy                string              `json:"loadBalancerStrategy"`
 	TraceStickyMode                     string              `json:"traceStickyMode"`
 	PublicAvailabilityEnabled           *bool               `json:"publicAvailabilityEnabled,omitempty"`
+	Aliases                             []string            `json:"aliases,omitempty"`
 }
 
 // IsPublicAvailabilityEnabled reports whether the model card opts into the public status page.
 func (s *ModelSettings) IsPublicAvailabilityEnabled() bool {
 	return s != nil && s.PublicAvailabilityEnabled != nil && *s.PublicAvailabilityEnabled
+}
+
+// NormalizeModelAliases trims, deduplicates, and removes empty entries or entries matching primaryModelID.
+func NormalizeModelAliases(primaryModelID string, raw []string) []string {
+	primary := strings.TrimSpace(primaryModelID)
+	seen := make(map[string]struct{}, len(raw))
+	result := make([]string, 0, len(raw))
+	for _, item := range raw {
+		alias := strings.TrimSpace(item)
+		if alias == "" || alias == primary {
+			continue
+		}
+		if _, exists := seen[alias]; exists {
+			continue
+		}
+		seen[alias] = struct{}{}
+		result = append(result, alias)
+	}
+	return result
+}
+
+// NormalizedAliases returns the card's non-nil normalized entry aliases.
+func (s *ModelSettings) NormalizedAliases(primaryModelID string) []string {
+	if s == nil || len(s.Aliases) == 0 {
+		return []string{}
+	}
+	return NormalizeModelAliases(primaryModelID, s.Aliases)
+}
+
+// HasAlias reports whether candidate matches one of this model card's entry aliases exactly.
+// Candidate is matched verbatim (matching cache-key lookup semantics); only persisted settings entries are trimmed.
+func (s *ModelSettings) HasAlias(primaryModelID, candidate string) bool {
+	if s == nil || candidate == "" || candidate == strings.TrimSpace(primaryModelID) {
+		return false
+	}
+	for _, item := range s.Aliases {
+		if strings.TrimSpace(item) == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+// ModelEntryIDs returns the card's primary model ID followed by its normalized entry aliases.
+func ModelEntryIDs(primaryModelID string, s *ModelSettings) []string {
+	primary := strings.TrimSpace(primaryModelID)
+	aliases := s.NormalizedAliases(primary)
+	if primary == "" {
+		return aliases
+	}
+	entries := make([]string, 0, 1+len(aliases))
+	entries = append(entries, primary)
+	entries = append(entries, aliases...)
+	return entries
 }
 
 const (

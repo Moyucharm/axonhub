@@ -16,6 +16,7 @@ import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { TagsInput } from '@/components/ui/tags-input';
 import { Textarea } from '@/components/ui/textarea';
 import { AutoComplete } from '@/components/auto-complete';
 import { AutoCompleteSelect } from '@/components/auto-complete-select';
@@ -34,6 +35,7 @@ import {
   modelTypeSchema,
   referencePriceFields,
   buildModelSettings,
+  normalizeModelAliases,
   updateModelInputSchema,
 } from '../data/schema';
 
@@ -123,7 +125,7 @@ export function ModelsActionDialog() {
       icon: '',
       group: '',
       modelCard: {},
-      settings: { associations: [], loadBalancerStrategy: 'default', traceStickyMode: 'default', publicAvailabilityEnabled: false },
+      settings: { associations: [], loadBalancerStrategy: 'default', traceStickyMode: 'default', publicAvailabilityEnabled: false, aliases: [] },
       remark: '',
     },
   });
@@ -257,16 +259,20 @@ export function ModelsActionDialog() {
 
   const onSubmit = async (data: CreateModelInput) => {
     try {
+      const trimmedModelID = data.modelID.trim();
+      const normalizedSettings = buildModelSettings(data.settings, {
+        aliases: normalizeModelAliases(data.settings?.aliases, trimmedModelID),
+      });
       if (isEdit && currentRow) {
         const updateData: UpdateModelInput = {
           developer: data.developer,
-          modelID: data.modelID,
+          modelID: trimmedModelID,
           type: data.type,
           name: data.name,
           icon: data.icon,
           group: data.group,
           modelCard: data.modelCard,
-          settings: data.settings,
+          settings: normalizedSettings,
           remark: data.remark,
         };
         const editedPrices = referencePriceFields.filter((field) => {
@@ -275,7 +281,7 @@ export function ModelsActionDialog() {
         }).map((field) => ({ field, missing: data.modelCard.cost?.[field] == null }));
         await updateModel.mutateAsync({ id: currentRow.id, input: updateData, editedPrices, expectedVersion: currentRow.editVersion });
       } else {
-        await createModel.mutateAsync(data);
+        await createModel.mutateAsync({ ...data, modelID: trimmedModelID, settings: normalizedSettings });
       }
       handleClose();
     } catch (_error) {
@@ -359,6 +365,25 @@ export function ModelsActionDialog() {
                               portalContainer={dialogContent}
                             />
                           )}
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name='settings.aliases'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('models.fields.aliases')}</FormLabel>
+                        <FormControl>
+                          <TagsInput
+                            value={field.value ?? []}
+                            onChange={(tags) => field.onChange(normalizeModelAliases(tags, form.getValues('modelID')))}
+                            placeholder={t('models.fields.aliasesPlaceholder')}
+                            data-testid='model-aliases-input'
+                          />
                         </FormControl>
                         <FormMessage />
                       </FormItem>

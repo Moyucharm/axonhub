@@ -13,6 +13,31 @@ export interface ModelSettingsShape<TAssociation = unknown> {
   loadBalancerStrategy: 'default' | 'adaptive' | 'weight-adaptive' | 'failover' | 'circuit-breaker' | 'round-robin';
   traceStickyMode: 'default' | 'disabled' | 'prefer_previous_channel';
   publicAvailabilityEnabled: boolean;
+  aliases: string[];
+}
+
+export const MAX_MODEL_ALIASES = 50;
+export const MAX_MODEL_ALIAS_LENGTH = 256;
+
+export function normalizeModelAliases(raw?: string[] | null, primaryModelID?: string | null): string[] {
+  if (!raw || raw.length === 0) {
+    return [];
+  }
+  const primary = primaryModelID?.trim() ?? '';
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    const alias = item.trim();
+    if (!alias || alias === primary || alias.length > MAX_MODEL_ALIAS_LENGTH || seen.has(alias)) {
+      continue;
+    }
+    seen.add(alias);
+    result.push(alias);
+    if (result.length >= MAX_MODEL_ALIASES) {
+      break;
+    }
+  }
+  return result;
 }
 
 export function normalizeModelRoutingPolicyValue(value?: string | null): string {
@@ -38,5 +63,6 @@ export function buildModelSettings<TAssociation = unknown>(
       patch?.traceStickyMode ?? current?.traceStickyMode
     ) as ModelSettingsShape<TAssociation>['traceStickyMode'],
     publicAvailabilityEnabled: patch?.publicAvailabilityEnabled ?? current?.publicAvailabilityEnabled ?? false,
+    aliases: normalizeModelAliases(patch?.aliases ?? current?.aliases),
   };
 }

@@ -757,3 +757,160 @@ func TestOpenAIHandlers_ListModels_ExtendedModeWithZeroAllowedModelsReturnsEmpty
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&got))
 	require.Empty(t, got.Data, "API key with no matching models should return empty list")
 }
+
+func TestOpenAIHandlers_ModelAliases_ExtendedMetadataAndProfileFiltering(t *testing.T) {
+	client, channelSvc, systemSvc, router, ctx := setupOpenAIRetrieveTest(t)
+
+	ch, err := client.Channel.Create().
+		SetType(channel.TypeOpenai).
+		SetName("DeepSeek Channel").
+		SetBaseURL("https://api.deepseek.com/v1").
+		SetCredentials(objects.ChannelCredentials{APIKey: "key"}).
+		SetSupportedModels([]string{"upstream-ds-flash"}).
+		SetDefaultTestModel("upstream-ds-flash").
+		SetStatus(channel.StatusEnabled).
+		Save(ctx)
+	require.NoError(t, err)
+
+	channelSvc.SetEnabledChannelsForTest([]*biz.Channel{{Channel: ch}})
+
+	remark := "Fast reasoning model"
+	modelCreatedAt := time.Unix(1712345800, 0)
+	_, err = client.Model.Create().
+		SetDeveloper("deepseek").
+		SetModelID("deepseek-flash").
+		SetName("DeepSeek Flash").
+		SetType(model.TypeChat).
+		SetGroup("deepseek").
+		SetIcon("DeepSeek").
+		SetRemark(remark).
+		SetModelCard(&objects.ModelCard{
+			Vision:     false,
+			ToolCall:   true,
+			Reasoning:  objects.ModelCardReasoning{Supported: true},
+			Limit:      objects.ModelCardLimit{Context: 128000, Output: 16384},
+			Cost:       objects.ModelCardCost{Input: 0.5, Output: 2.0, CacheRead: 0.1, CacheWrite: 0.2},
+			Modalities: objects.ModelCardModalities{Input: []string{"text"}, Output: []string{"text"}},
+		}).
+		SetSettings(&objects.ModelSettings{
+			Aliases: []string{"deepseek-v4.1-flash"},
+			Associations: []*objects.ModelAssociation{
+				{
+					Type: "channel_model",
+					ChannelModel: &objects.ChannelModelAssociation{
+						ChannelID: ch.ID,
+						ModelID:   "upstream-ds-flash",
+					},
+				},
+			},
+		}).
+		SetStatus(model.StatusEnabled).
+		SetCreatedAt(modelCreatedAt).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 1. GET /v1/models?include=all returns both primary and alias entries with full extended metadata and distinct IDs.
+	listReq := httptest.NewRequest(http.MethodGet, "/v1/models?include=all", nil)
+	listW := httptest.NewRecorder()
+	router.ServeHTTP(listW, listReq)
+	require.Equal(t, http.StatusOK, listW.Code)
+
+	var listResp struct {
+		Data []OpenAIModel `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(listW.Body).Decode(&listResp))
+	byID := make(map[string]OpenAIModel, len(listResp.Data))
+	for _, item := range listResp.Data {
+		byID[item.ID] = item
+	}
+	require.Contains(t, byID, "deepseek-flash")
+	require.Contains(t, byID, "deepseek-v4.1-flash")
+
+	aliasEntry := byID["deepseek-v4.1-flash"]
+	require.Equal(t, "deepseek-v4.1-flash", aliasEntry.ID)
+	require.Equal(t, "deepseek", aliasEntry.OwnedBy)
+	require.Equal(t, "DeepSeek Flash", aliasEntry.Name)
+	require.Equal(t, remark, aliasEntry.Description)
+	require.Equal(t, "chat", aliasEntry.Type)
+	require.Equal(t, modelCreatedAt.Unix(), aliasEntry.Created)
+	require.NotNil(t, aliasEntry.Capabilities)
+	require.True(t, aliasEntry.Capabilities.ToolCall)
+	require.True(t, aliasEntry.Capabilities.Reasoning)
+	require.Equal(t, 128000, aliasEntry.ContextLength)
+	require.Equal(t, 16384, aliasEntry.MaxOutputTokens)
+	require.NotNil(t, aliasEntry.Pricing)
+	require.Equal(t, 0.5, *aliasEntry.Pricing.Input)
+	require.Equal(t, 2.0, *aliasEntry.Pricing.Output)
+	require.NotNil(t, aliasEntry.Modalities)
+	require.Equal(t, []string{"text"}, aliasEntry.Modalities.Input)
+
+	// 2. GET /v1/models/{alias}?include=all preserves alias ID and returns full extended metadata.
+	retrieveReq := httptest.NewRequest(http.MethodGet, "/v1/models/deepseek-v4.1-flash?include=all", nil)
+	retrieveW := httptest.NewRecorder()
+	router.ServeHTTP(retrieveW, retrieveReq)
+	require.Equal(t, http.StatusOK, retrieveW.Code)
+
+	var retrieved OpenAIModel
+	require.NoError(t, json.NewDecoder(retrieveW.Body).Decode(&retrieved))
+	require.Equal(t, "deepseek-v4.1-flash", retrieved.ID)
+	require.Equal(t, "deepseek", retrieved.OwnedBy)
+	require.Equal(t, "DeepSeek Flash", retrieved.Name)
+	require.Equal(t, remark, retrieved.Description)
+	require.NotNil(t, retrieved.Capabilities)
+	require.True(t, retrieved.Capabilities.Reasoning)
+	require.NotNil(t, retrieved.Pricing)
+	require.Equal(t, 0.5, *retrieved.Pricing.Input)
+
+	// 3. Entry-level API key profile filtering only exposes the allowed alias entry.
+	apiKey := &ent.APIKey{
+		ID:   201,
+		Name: "alias-only-key",
+		Profiles: &objects.APIKeyProfiles{
+			ActiveProfile: "default",
+			Profiles: []objects.APIKeyProfile{{
+				Name:     "default",
+				ModelIDs: []string{"deepseek-v4.1-flash"},
+			}},
+		},
+	}
+
+	restrictedRouter := gin.New()
+	restrictedRouter.Use(func(c *gin.Context) {
+		reqCtx := ent.NewContext(c.Request.Context(), client)
+		reqCtx = authz.WithTestBypass(reqCtx)
+		reqCtx = contexts.WithAPIKey(reqCtx, apiKey)
+		c.Request = c.Request.WithContext(reqCtx)
+		c.Next()
+	})
+	restrictedHandlers := &OpenAIHandlers{
+		ModelService: biz.NewModelService(biz.ModelServiceParams{
+			ModelCache:     biz.NewModelCacheService(biz.ModelCacheServiceParams{Ent: client}),
+			ChannelService: channelSvc,
+			SystemService:  systemSvc,
+			Ent:            client,
+		}),
+		SystemService: systemSvc,
+		EntClient:     client,
+	}
+	restrictedRouter.GET("/v1/models", restrictedHandlers.ListModels)
+	restrictedRouter.GET("/v1/models/*model", restrictedHandlers.RetrieveModel)
+
+	wRestrictedList := httptest.NewRecorder()
+	restrictedRouter.ServeHTTP(wRestrictedList, httptest.NewRequest(http.MethodGet, "/v1/models?include=all", nil))
+	require.Equal(t, http.StatusOK, wRestrictedList.Code)
+	var restrictedList struct {
+		Data []OpenAIModel `json:"data"`
+	}
+	require.NoError(t, json.NewDecoder(wRestrictedList.Body).Decode(&restrictedList))
+	require.Len(t, restrictedList.Data, 1)
+	require.Equal(t, "deepseek-v4.1-flash", restrictedList.Data[0].ID)
+	require.NotNil(t, restrictedList.Data[0].Pricing)
+
+	wAllowedAlias := httptest.NewRecorder()
+	restrictedRouter.ServeHTTP(wAllowedAlias, httptest.NewRequest(http.MethodGet, "/v1/models/deepseek-v4.1-flash?include=all", nil))
+	require.Equal(t, http.StatusOK, wAllowedAlias.Code)
+
+	wDeniedPrimary := httptest.NewRecorder()
+	restrictedRouter.ServeHTTP(wDeniedPrimary, httptest.NewRequest(http.MethodGet, "/v1/models/deepseek-flash?include=all", nil))
+	require.Equal(t, http.StatusNotFound, wDeniedPrimary.Code)
+}

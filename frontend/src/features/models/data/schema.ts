@@ -1,8 +1,14 @@
 import { z } from 'zod';
 import { pageInfoSchema } from '@/gql/pagination';
-import { buildModelSettings as buildModelSettingsBase, normalizeModelRoutingPolicyValue } from './settings';
+import {
+  MAX_MODEL_ALIASES,
+  MAX_MODEL_ALIAS_LENGTH,
+  buildModelSettings as buildModelSettingsBase,
+  normalizeModelAliases,
+  normalizeModelRoutingPolicyValue,
+} from './settings';
 
-export { normalizeModelRoutingPolicyValue };
+export { normalizeModelAliases, normalizeModelRoutingPolicyValue };
 
 export const modelTypeSchema = z.enum(['chat', 'embedding', 'rerank', 'image_generation', 'video_generation']);
 export type ModelType = z.infer<typeof modelTypeSchema>;
@@ -143,6 +149,7 @@ export const modelSettingsSchema = z.object({
     .default('default'),
   traceStickyMode: z.enum(['default', 'disabled', 'prefer_previous_channel']).optional().default('default'),
   publicAvailabilityEnabled: z.boolean().optional().default(false),
+  aliases: z.array(z.string().max(MAX_MODEL_ALIAS_LENGTH)).max(MAX_MODEL_ALIASES).optional().default([]),
 });
 export type ModelSettings = z.infer<typeof modelSettingsSchema>;
 

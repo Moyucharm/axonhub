@@ -237,7 +237,29 @@ export const createColumns = (t: ReturnType<typeof useTranslation>['t'], canWrit
       accessorKey: 'modelID',
       header: ({ column }) => <DataTableColumnHeader column={column} title={t('models.columns.modelId')} />,
       cell: ({ row }) => {
-        return <span className='text-sm font-medium'>{row.getValue('modelID')}</span>;
+        const modelID = row.getValue('modelID') as string;
+        const aliases = row.original.settings?.aliases ?? [];
+        return (
+          <div className='flex items-center gap-1.5'>
+            <span className='text-sm font-medium'>{modelID}</span>
+            {aliases.length > 0 && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Badge variant='secondary' className='h-5 cursor-help px-1.5 font-mono text-[11px] font-normal'>
+                    +{aliases.length}
+                  </Badge>
+                </TooltipTrigger>
+                <TooltipContent>
+                  <div className='space-y-0.5 font-mono text-xs'>
+                    {aliases.map((alias) => (
+                      <div key={alias}>{alias}</div>
+                    ))}
+                  </div>
+                </TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+        );
       },
       meta: {
         className: 'min-w-48',

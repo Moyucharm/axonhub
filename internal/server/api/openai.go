@@ -670,8 +670,16 @@ func convertModelFacadeToOpenAIModel(m biz.ModelFacade) OpenAIModel {
 // The include set specifies which optional fields to populate. If nil or empty, all fields are populated.
 // Supported field names: name, description, context_length, max_output_tokens, modalities, capabilities, pricing, icon, type.
 func convertModelToOpenAIExtended(m *ent.Model, include map[string]bool) OpenAIModel {
+	return convertModelToOpenAIExtendedForID(m.ModelID, m, include)
+}
+
+func convertModelToOpenAIExtendedForID(entryID string, m *ent.Model, include map[string]bool) OpenAIModel {
+	if entryID == "" {
+		entryID = m.ModelID
+	}
+
 	result := OpenAIModel{
-		ID:      m.ModelID,
+		ID:      entryID,
 		Object:  openAIModelObjectType,
 		Created: m.CreatedAt.Unix(),
 		OwnedBy: m.Developer,
@@ -831,12 +839,7 @@ func (handlers *OpenAIHandlers) RetrieveModel(c *gin.Context) {
 		return
 	}
 
-	configuredModel, err := handlers.EntClient.Model.Query().
-		Where(
-			model.ModelID(modelID),
-			model.StatusEQ(model.StatusEnabled),
-		).
-		Only(ctx)
+	configuredModel, err := handlers.ModelService.GetModelByModelID(ctx, modelID, model.StatusEnabled)
 	if err != nil {
 		if ent.IsNotFound(err) {
 			c.JSON(http.StatusOK, convertModelFacadeToOpenAIModel(visibleModel))
@@ -847,7 +850,7 @@ func (handlers *OpenAIHandlers) RetrieveModel(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, convertModelToOpenAIExtended(configuredModel, include))
+	c.JSON(http.StatusOK, convertModelToOpenAIExtendedForID(modelID, configuredModel, include))
 }
 
 // ListModels returns all available models.
@@ -886,15 +889,9 @@ func (handlers *OpenAIHandlers) ListModels(c *gin.Context) {
 			return convertModelFacadeToOpenAIModel(m)
 		})
 	} else {
-		visibleIDs := lo.Map(visibleModels, func(m biz.ModelFacade, _ int) string {
-			return m.ID
-		})
-
 		dbModels, err := handlers.EntClient.Model.Query().
-			Where(
-				model.StatusEQ(model.StatusEnabled),
-				model.ModelIDIn(visibleIDs...),
-			).
+			Where(model.StatusEQ(model.StatusEnabled)).
+			Order(ent.Asc(model.FieldID)).
 			All(ctx)
 		if err != nil {
 			handlers.writeOpenAIInternalError(c, requestID, err)
@@ -905,10 +902,17 @@ func (handlers *OpenAIHandlers) ListModels(c *gin.Context) {
 		for _, m := range dbModels {
 			dbModelMap[m.ModelID] = m
 		}
+		for _, m := range dbModels {
+			for _, alias := range m.Settings.NormalizedAliases(m.ModelID) {
+				if _, exists := dbModelMap[alias]; !exists {
+					dbModelMap[alias] = m
+				}
+			}
+		}
 
 		openaiModels = lo.Map(visibleModels, func(m biz.ModelFacade, _ int) OpenAIModel {
 			if dbModel, ok := dbModelMap[m.ID]; ok {
-				return convertModelToOpenAIExtended(dbModel, include)
+				return convertModelToOpenAIExtendedForID(m.ID, dbModel, include)
 			}
 
 			return convertModelFacadeToOpenAIModel(m)

@@ -844,7 +844,11 @@ func (svc *BackupService) restoreModels(ctx context.Context, db *ent.Client, mod
 			continue
 		}
 
+		modelData.ModelID = strings.TrimSpace(modelData.ModelID)
 		remapModelSettingsChannelIDs(modelData.Settings, channelIDMap)
+		if modelData.Settings != nil {
+			modelData.Settings.Aliases = objects.NormalizeModelAliases(modelData.ModelID, modelData.Settings.Aliases)
+		}
 
 		existing, err := db.Model.Query().
 			Where(

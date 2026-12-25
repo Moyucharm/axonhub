@@ -372,23 +372,33 @@ func (svc *ChannelService) resolveChannelModelPriceTemplates(
 	}
 
 	db := svc.entFromContext(ctx)
-	modelsByID := make(map[string]*ent.Model, len(modelIDs))
-	for start := 0; start < len(modelIDs); start += channelModelPriceQueryBatchSize {
-		end := min(start+channelModelPriceQueryBatchSize, len(modelIDs))
-		catalogModels, err := authz.RunWithScopeDecision(ctx, scopes.ScopeWriteChannels, func(queryCtx context.Context) ([]*ent.Model, error) {
-			return db.Model.Query().
-				Where(
-					model.ModelIDIn(modelIDs[start:end]...),
-					model.StatusIn(model.StatusEnabled, model.StatusDisabled),
-				).
-				All(queryCtx)
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to query model prices from model library: %w", err)
-		}
+	catalogModels, err := authz.RunWithScopeDecision(ctx, scopes.ScopeWriteChannels, func(queryCtx context.Context) ([]*ent.Model, error) {
+		return db.Model.Query().
+			Where(model.StatusIn(model.StatusEnabled, model.StatusDisabled)).
+			Order(ent.Asc(model.FieldID)).
+			All(queryCtx)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to query model prices from model library: %w", err)
+	}
 
-		for _, catalogModel := range catalogModels {
-			modelsByID[catalogModel.ModelID] = catalogModel
+	modelsByID := make(map[string]*ent.Model, len(catalogModels))
+	for _, catalogModel := range catalogModels {
+		if catalogModel == nil {
+			continue
+		}
+		if id := strings.TrimSpace(catalogModel.ModelID); id != "" {
+			modelsByID[id] = catalogModel
+		}
+	}
+	for _, catalogModel := range catalogModels {
+		if catalogModel == nil {
+			continue
+		}
+		for _, alias := range catalogModel.Settings.NormalizedAliases(catalogModel.ModelID) {
+			if _, exists := modelsByID[alias]; !exists {
+				modelsByID[alias] = catalogModel
+			}
 		}
 	}
 

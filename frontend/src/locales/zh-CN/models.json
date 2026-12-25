@@ -41,6 +41,8 @@
   "models.fields.selectDeveloper": "选择开发者",
   "models.fields.modelId": "模型 ID",
   "models.fields.modelIdPlaceholder": "输入或选择模型 ID",
+  "models.fields.aliases": "入口别名",
+  "models.fields.aliasesPlaceholder": "输入别名后按回车添加...",
   "models.fields.noModels": "暂无可用模型",
   "models.fields.name": "名称",
   "models.fields.icon": "图标",

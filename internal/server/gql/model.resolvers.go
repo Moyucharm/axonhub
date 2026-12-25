@@ -66,6 +66,11 @@ func (r *modelSettingsResolver) PublicAvailabilityEnabled(ctx context.Context, o
 	return obj.IsPublicAvailabilityEnabled(), nil
 }
 
+// Aliases is the resolver for the aliases field.
+func (r *modelSettingsResolver) Aliases(ctx context.Context, obj *objects.ModelSettings) ([]string, error) {
+	return obj.NormalizedAliases(""), nil
+}
+
 // CreateModel is the resolver for the createModel field.
 func (r *mutationResolver) CreateModel(ctx context.Context, input ent.CreateModelInput, editedPrices []*biz.ManualPriceEdit) (*ent.Model, error) {
 	return r.modelService.CreateModelWithPriceEdits(ctx, input, lo.FromSlicePtr(editedPrices))

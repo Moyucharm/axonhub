@@ -41,6 +41,8 @@
   "models.fields.selectDeveloper": "Select developer",
   "models.fields.modelId": "Model ID",
   "models.fields.modelIdPlaceholder": "Enter or select model ID",
+  "models.fields.aliases": "Entry Aliases",
+  "models.fields.aliasesPlaceholder": "Enter alias and press Enter...",
   "models.fields.noModels": "No models available",
   "models.fields.name": "Name",
   "models.fields.icon": "Icon",

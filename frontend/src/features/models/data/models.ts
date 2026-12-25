@@ -60,6 +60,7 @@ const MODELS_QUERY = `
             loadBalancerStrategy
             traceStickyMode
             publicAvailabilityEnabled
+            aliases
             associations {
               type
               priority

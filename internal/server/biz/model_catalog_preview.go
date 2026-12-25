@@ -429,6 +429,9 @@ func (svc *ModelService) catalogPreviewFromSnapshot(ctx context.Context, scope C
 				importedIDs[alias] = m.ModelID
 			}
 		}
+		for _, alias := range m.Settings.NormalizedAliases(m.ModelID) {
+			importedIDs[alias] = m.ModelID
+		}
 	}
 	// An exact local ID takes precedence over an alias recorded on another card.
 	for id := range existing {

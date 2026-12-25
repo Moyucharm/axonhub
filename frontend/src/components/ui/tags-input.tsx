@@ -38,8 +38,10 @@ export const TagsInput = forwardRef<HTMLDivElement, TagsInputProps>(({ value = [
       if (e.key === 'Enter' || e.key === ',' || e.key === ' ') {
         e.preventDefault();
         const newTag = inputValue.trim();
-        if (newTag && !value.includes(newTag)) {
-          onChange([...value, newTag]);
+        if (newTag) {
+          if (!value.includes(newTag)) {
+            onChange([...value, newTag]);
+          }
           setInputValue('');
         }
       } else if (e.key === 'Backspace' && !inputValue && value.length > 0) {
