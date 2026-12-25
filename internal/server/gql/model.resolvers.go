@@ -61,6 +61,11 @@ func (r *modelResolver) CatalogPrices(ctx context.Context, obj *ent.Model) ([]*b
 	return lo.ToSlicePtr(biz.CatalogLocalPrices(obj.ModelCard)), nil
 }
 
+// PublicAvailabilityEnabled is the resolver for the publicAvailabilityEnabled field.
+func (r *modelSettingsResolver) PublicAvailabilityEnabled(ctx context.Context, obj *objects.ModelSettings) (bool, error) {
+	return obj.IsPublicAvailabilityEnabled(), nil
+}
+
 // CreateModel is the resolver for the createModel field.
 func (r *mutationResolver) CreateModel(ctx context.Context, input ent.CreateModelInput, editedPrices []*biz.ManualPriceEdit) (*ent.Model, error) {
 	return r.modelService.CreateModelWithPriceEdits(ctx, input, lo.FromSlicePtr(editedPrices))
@@ -137,6 +142,25 @@ func (r *mutationResolver) BulkDeleteModels(ctx context.Context, ids []*objects.
 	}
 
 	return true, nil
+}
+
+// UpdatePublicStatusModelOrder is the resolver for the updatePublicStatusModelOrder field.
+func (r *mutationResolver) UpdatePublicStatusModelOrder(ctx context.Context, modelIDs []string) (bool, error) {
+	if err := authz.RequireSystemUserScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return false, err
+	}
+
+	client := ent.FromContext(ctx)
+	if client == nil {
+		client = r.client
+	}
+
+	return authz.RunAsHost(ctx, client, "update-public-status-model-order", func(hostCtx context.Context) (bool, error) {
+		if err := r.systemService.SetPublicStatusModelOrder(hostCtx, modelIDs); err != nil {
+			return false, fmt.Errorf("failed to update public status model order: %w", err)
+		}
+		return true, nil
+	})
 }
 
 // ApplyCatalogImport is the resolver for the applyCatalogImport field.
@@ -279,3 +303,8 @@ func (r *queryResolver) ModelCatalogOffers(ctx context.Context, providers []stri
 	}
 	return r.catalogService.ModelCatalogOffers(ctx, providers, lo.FromPtrOr(first, 100), lo.FromPtr(after), lo.FromPtr(refresh))
 }
+
+// ModelSettings returns ModelSettingsResolver implementation.
+func (r *Resolver) ModelSettings() ModelSettingsResolver { return &modelSettingsResolver{r} }
+
+type modelSettingsResolver struct{ *Resolver }

@@ -607,7 +607,8 @@ func (svc *ModelService) updateModel(ctx context.Context, id int, input *ent.Upd
 	if len(edited) > 0 && input.ModelCard == nil {
 		return nil, xerrors.ValidationError("price edits require a model card")
 	}
-	if input.ModelCard != nil || expected != nil {
+	needOriginal := input.ModelCard != nil || expected != nil || (input.Settings != nil && input.Settings.PublicAvailabilityEnabled == nil)
+	if needOriginal {
 		if err := model.Policy.EvalMutation(ctx, mut.Mutation()); err != nil {
 			return nil, err
 		}
@@ -633,6 +634,10 @@ func (svc *ModelService) updateModel(ctx context.Context, id int, input *ent.Upd
 				return nil, err
 			}
 			mut.SetModelCard(input.ModelCard)
+		}
+		if input.Settings != nil && input.Settings.PublicAvailabilityEnabled == nil && original.Settings != nil && original.Settings.PublicAvailabilityEnabled != nil {
+			preserved := *original.Settings.PublicAvailabilityEnabled
+			input.Settings.PublicAvailabilityEnabled = &preserved
 		}
 	}
 

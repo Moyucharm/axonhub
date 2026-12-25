@@ -21,6 +21,7 @@ interface BaseNavItem {
   isDisabled?: boolean;
   params?: Record<string, string>;
   matchPath?: string;
+  openInNewTab?: boolean;
 }
 
 type NavLink = BaseNavItem & {

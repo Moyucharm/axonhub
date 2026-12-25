@@ -56,6 +56,12 @@ type ModelSettings struct {
 	Associations                        []*ModelAssociation `json:"associations"`
 	LoadBalancerStrategy                string              `json:"loadBalancerStrategy"`
 	TraceStickyMode                     string              `json:"traceStickyMode"`
+	PublicAvailabilityEnabled           *bool               `json:"publicAvailabilityEnabled,omitempty"`
+}
+
+// IsPublicAvailabilityEnabled reports whether the model card opts into the public status page.
+func (s *ModelSettings) IsPublicAvailabilityEnabled() bool {
+	return s != nil && s.PublicAvailabilityEnabled != nil && *s.PublicAvailabilityEnabled
 }
 
 const (

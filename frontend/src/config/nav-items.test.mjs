@@ -73,6 +73,7 @@ test('flattened nav urls keep the full set of sidebar routes', () => {
       '/projects',
       '/prompt-protection-rules',
       '/roles',
+      '/status',
       '/system',
       '/system/integrations',
       '/system/operations',
@@ -83,11 +84,15 @@ test('flattened nav urls keep the full set of sidebar routes', () => {
   assert.ok(PROJECT_NAV_ITEM_URLS.every((url) => url.startsWith('/project/')));
 });
 
-test('pickFallbackNavUrl skips hidden routes', () => {
+test('pickFallbackNavUrl skips hidden routes and openInNewTab entries', () => {
   const { pickFallbackNavUrl, PROJECT_NAV_ITEM_URLS } = navItems;
 
   assert.equal(pickFallbackNavUrl('/', [], true), '/');
   assert.equal(pickFallbackNavUrl('/', ['/'], true), '/projects');
+  assert.equal(
+    pickFallbackNavUrl('/', ['/', '/projects', '/channels', '/cpa', '/models'], true),
+    '/prompt-protection-rules'
+  );
   assert.equal(pickFallbackNavUrl('/project/requests', ['/project/requests'], false), PROJECT_NAV_ITEM_URLS[0]);
   assert.equal(pickFallbackNavUrl('/x', ['/x', ...PROJECT_NAV_ITEM_URLS], false), '/x');
 });

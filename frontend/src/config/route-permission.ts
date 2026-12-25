@@ -58,6 +58,11 @@ export const routeConfigs: RouteGroup[] = [
         mode: 'hidden',
       },
       {
+        path: '/status',
+        requiredScopes: ['read_channels'],
+        mode: 'hidden',
+      },
+      {
         path: '/prompt-protection-rules',
         requiredScopes: ['read_channels'],
         mode: 'hidden',

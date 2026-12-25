@@ -22,6 +22,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/datastorage"
 	"github.com/looplj/axonhub/internal/ent/invitation"
 	"github.com/looplj/axonhub/internal/ent/model"
+	"github.com/looplj/axonhub/internal/ent/modelprobe"
 	"github.com/looplj/axonhub/internal/ent/oidcidentity"
 	"github.com/looplj/axonhub/internal/ent/plugin"
 	"github.com/looplj/axonhub/internal/ent/pluginschedule"
@@ -480,6 +481,33 @@ func (f TraverseModel) Traverse(ctx context.Context, q ent.Query) error {
 		return f(ctx, q)
 	}
 	return fmt.Errorf("unexpected query type %T. expect *ent.ModelQuery", q)
+}
+
+// The ModelProbeFunc type is an adapter to allow the use of ordinary function as a Querier.
+type ModelProbeFunc func(context.Context, *ent.ModelProbeQuery) (ent.Value, error)
+
+// Query calls f(ctx, q).
+func (f ModelProbeFunc) Query(ctx context.Context, q ent.Query) (ent.Value, error) {
+	if q, ok := q.(*ent.ModelProbeQuery); ok {
+		return f(ctx, q)
+	}
+	return nil, fmt.Errorf("unexpected query type %T. expect *ent.ModelProbeQuery", q)
+}
+
+// The TraverseModelProbe type is an adapter to allow the use of ordinary function as Traverser.
+type TraverseModelProbe func(context.Context, *ent.ModelProbeQuery) error
+
+// Intercept is a dummy implementation of Intercept that returns the next Querier in the pipeline.
+func (f TraverseModelProbe) Intercept(next ent.Querier) ent.Querier {
+	return next
+}
+
+// Traverse calls f(ctx, q).
+func (f TraverseModelProbe) Traverse(ctx context.Context, q ent.Query) error {
+	if q, ok := q.(*ent.ModelProbeQuery); ok {
+		return f(ctx, q)
+	}
+	return fmt.Errorf("unexpected query type %T. expect *ent.ModelProbeQuery", q)
 }
 
 // The OIDCIdentityFunc type is an adapter to allow the use of ordinary function as a Querier.
@@ -1134,6 +1162,8 @@ func NewQuery(q ent.Query) (Query, error) {
 		return &query[*ent.InvitationQuery, predicate.Invitation, invitation.OrderOption]{typ: ent.TypeInvitation, tq: q}, nil
 	case *ent.ModelQuery:
 		return &query[*ent.ModelQuery, predicate.Model, model.OrderOption]{typ: ent.TypeModel, tq: q}, nil
+	case *ent.ModelProbeQuery:
+		return &query[*ent.ModelProbeQuery, predicate.ModelProbe, modelprobe.OrderOption]{typ: ent.TypeModelProbe, tq: q}, nil
 	case *ent.OIDCIdentityQuery:
 		return &query[*ent.OIDCIdentityQuery, predicate.OIDCIdentity, oidcidentity.OrderOption]{typ: ent.TypeOIDCIdentity, tq: q}, nil
 	case *ent.PluginQuery:

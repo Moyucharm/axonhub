@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import { pageInfoSchema } from '@/gql/pagination';
+import { buildModelSettings as buildModelSettingsBase, normalizeModelRoutingPolicyValue } from './settings';
+
+export { normalizeModelRoutingPolicyValue };
 
 export const modelTypeSchema = z.enum(['chat', 'embedding', 'rerank', 'image_generation', 'video_generation']);
 export type ModelType = z.infer<typeof modelTypeSchema>;
@@ -131,14 +134,6 @@ export const modelAssociationSchema = z.object({
 });
 export type ModelAssociation = z.infer<typeof modelAssociationSchema>;
 
-export function normalizeModelRoutingPolicyValue(value?: string | null): string {
-  if (!value || value === 'system_default') {
-    return 'default';
-  }
-
-  return value;
-}
-
 export const modelSettingsSchema = z.object({
   disableDeveloperSettingsInheritance: z.boolean().optional().default(false),
   associations: z.array(modelAssociationSchema).optional().default([]),
@@ -147,8 +142,16 @@ export const modelSettingsSchema = z.object({
     .optional()
     .default('default'),
   traceStickyMode: z.enum(['default', 'disabled', 'prefer_previous_channel']).optional().default('default'),
+  publicAvailabilityEnabled: z.boolean().optional().default(false),
 });
 export type ModelSettings = z.infer<typeof modelSettingsSchema>;
+
+export function buildModelSettings(
+  current?: Partial<ModelSettings> | null,
+  patch?: Partial<ModelSettings>
+): ModelSettings {
+  return buildModelSettingsBase<ModelAssociation>(current, patch);
+}
 
 export const modelSchema = z.object({
   id: z.string(),

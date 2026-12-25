@@ -38,6 +38,7 @@ export interface NavItemDef {
   url: string;
   icon: React.ElementType;
   mobileOnly?: boolean;
+  openInNewTab?: boolean;
 }
 
 export interface NavGroupDef {
@@ -79,6 +80,7 @@ export const NAV_MODULE_DEFS: NavModuleDef[] = [
           { titleKey: 'sidebar.items.channels', url: '/channels', icon: IconAi },
           { titleKey: 'sidebar.items.cpa', url: '/cpa', icon: IconServerCog },
           { titleKey: 'sidebar.items.models', url: '/models', icon: IconRobot },
+          { titleKey: 'sidebar.items.modelStatus', url: '/status', icon: IconActivity, openInNewTab: true },
           { titleKey: 'sidebar.items.promptProtectionRules', url: '/prompt-protection-rules', icon: IconShield },
           { titleKey: 'sidebar.items.dataStorages', url: '/data-storages', icon: IconDatabase },
         ],
@@ -157,12 +159,19 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = NAV_MODULE_DEFS.flatMap((module) =>
 // All navigable URLs in display order.
 export const NAV_ITEM_URLS: string[] = NAV_GROUP_DEFS.flatMap((group) => group.items.map((item) => item.url));
 
+// In-console URLs eligible as automatic fallback landing pages (excludes external/new-tab links like /status).
+const FALLBACK_NAV_ITEM_URLS: string[] = NAV_GROUP_DEFS.flatMap((group) =>
+  group.items.filter((item) => !item.openInNewTab).map((item) => item.url)
+);
+
 function moduleItemUrls(id: NavModuleId): string[] {
   return (NAV_MODULE_DEFS.find((module) => module.id === id)?.groups ?? []).flatMap((group) => group.items.map((item) => item.url));
 }
 
 // Project-scoped URLs, used as the landing fallback for non-owner users.
-export const PROJECT_NAV_ITEM_URLS: string[] = moduleItemUrls('project');
+export const PROJECT_NAV_ITEM_URLS: string[] = (NAV_MODULE_DEFS.find((module) => module.id === 'project')?.groups ?? []).flatMap((group) =>
+  group.items.filter((item) => !item.openInNewTab).map((item) => item.url)
+);
 
 // Admin pages that are reachable but not listed in the sidebar.
 const EXTRA_ADMIN_PATHS = ['/dashboard', '/api-keys'];
@@ -201,7 +210,7 @@ export function pickFallbackNavUrl(preferred: string, hiddenItems: string[], isO
     return preferred;
   }
 
-  const candidates = isOwner ? NAV_ITEM_URLS : PROJECT_NAV_ITEM_URLS;
+  const candidates = isOwner ? FALLBACK_NAV_ITEM_URLS : PROJECT_NAV_ITEM_URLS;
 
   return candidates.find((url) => !hiddenItems.includes(url)) ?? preferred;
 }

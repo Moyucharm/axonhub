@@ -13,7 +13,8 @@ const code = ts
     `const getTokenFromStorage = () => globalThis.sessionToken;
    const useAuthStore = { getState: () => ({ auth: { setAccessToken: value => { globalThis.sessionToken = value; } } }) };`
   )
-  .replace("'@/lib/app-path'", JSON.stringify(new URL('./app-path.ts', import.meta.url).href));
+  .replace("'@/lib/app-path'", JSON.stringify(new URL('./app-path.ts', import.meta.url).href))
+  .replace("'@/lib/jwt'", JSON.stringify(new URL('./jwt.ts', import.meta.url).href));
 let moduleIndex = 0;
 const makeToken = (seconds, authTime = true) =>
   `header.${Buffer.from(

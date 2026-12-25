@@ -50,6 +50,7 @@ type Handlers struct {
 	RequestContent     *api.RequestContentHandlers
 	OIDC               *api.OIDCHandlers
 	RequestPreview     *api.RequestPreviewHandlers
+	PublicStatus       *api.PublicStatusHandlers
 }
 
 type Services struct {
@@ -98,6 +99,8 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 		publicGroup.GET("/favicon", handlers.System.GetFavicon)
 		// Health check endpoint - no authentication required
 		publicGroup.GET("/health", handlers.System.Health)
+		// Public model availability status endpoint - no authentication required
+		publicGroup.GET("/public/model-status", handlers.PublicStatus.GetModelStatus)
 		publicGroup.GET("/auth/invitations/:token", handlers.Invitation.Get)
 		publicGroup.POST("/auth/invitations/:token/register", handlers.Invitation.Register)
 	}

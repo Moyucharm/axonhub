@@ -35,6 +35,7 @@ export function useRawNavModules(): NavModule[] {
                 url: item.url,
                 icon: item.icon,
                 mobileOnly: item.mobileOnly,
+                openInNewTab: item.openInNewTab,
               }) as NavLink
           ),
         })),
@@ -84,12 +85,12 @@ export function pickActiveModuleId(
   return visibleIds[0] ?? null;
 }
 
-// First enabled link of a module, used as the landing page of its tab.
-// Mobile-only entries are a last resort.
+// First enabled in-console link of a module, used as the landing page of its tab.
+// New-tab links are excluded and mobile-only entries are a last resort.
 export function firstNavLink(module: NavModule): NavLink | undefined {
   const links = module.groups
     .flatMap((group) => group.items)
-    .filter((item): item is NavLink => !item.isDisabled && 'url' in item && !!item.url);
+    .filter((item): item is NavLink => !item.isDisabled && !item.openInNewTab && 'url' in item && !!item.url);
   return links.find((link) => !link.mobileOnly) ?? links[0];
 }
 

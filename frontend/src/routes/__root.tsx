@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
 import { QueryClient } from '@tanstack/react-query';
-import { createRootRouteWithContext, Outlet } from '@tanstack/react-router';
+import { createRootRouteWithContext, Outlet, useLocation } from '@tanstack/react-router';
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 import { TanStackRouterDevtools } from '@tanstack/react-router-devtools';
+import { isPublicStatusPath } from '@/lib/auth-redirect';
 import { Toaster } from '@/components/ui/sonner';
 import { CommandMenu } from '@/components/command-menu';
 import { InitializationGuard } from '@/components/initialization-guard';
@@ -13,13 +14,16 @@ import NotFoundError from '@/features/errors/not-found-error';
 import { useAuthStore } from '@/stores/authStore';
 
 function DocumentTitleSync() {
+  const pathname = useLocation({ select: ({ pathname }) => pathname });
+  const isPublicStatus = isPublicStatusPath(pathname);
   const accessToken = useAuthStore((state) => state.auth.accessToken);
   const hasToken = Boolean(accessToken);
-  const { data: brandSettings } = useBrandSettings({ enabled: hasToken });
+  const { data: brandSettings } = useBrandSettings({ enabled: hasToken && !isPublicStatus });
 
   useEffect(() => {
+    if (isPublicStatus) return;
     document.title = (hasToken && brandSettings?.title) || 'AxonHub';
-  }, [brandSettings?.title, hasToken]);
+  }, [brandSettings?.title, hasToken, isPublicStatus]);
 
   return null;
 }

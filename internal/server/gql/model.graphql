@@ -41,6 +41,7 @@ type ModelSettings {
   associations: [ModelAssociation!]!
   loadBalancerStrategy: String!
   traceStickyMode: String!
+  publicAvailabilityEnabled: Boolean! @goField(forceResolver: true)
 }
 
 type ModelAssociation {
@@ -139,6 +140,7 @@ input ModelSettingsInput {
   associations: [ModelAssociationInput!]!
   loadBalancerStrategy: String
   traceStickyMode: String
+  publicAvailabilityEnabled: Boolean
 }
 
 input ModelAssociationInput {
@@ -248,6 +250,7 @@ extend type Mutation {
   bulkDisableModels(ids: [ID!]!): Boolean!
   bulkEnableModels(ids: [ID!]!): Boolean!
   bulkDeleteModels(ids: [ID!]!): Boolean!
+  updatePublicStatusModelOrder(modelIDs: [String!]!): Boolean!
 }
 
 enum ReferencePriceField { input output cacheRead cacheWrite }

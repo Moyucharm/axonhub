@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/looplj/axonhub/internal/ent/model"
+	"github.com/looplj/axonhub/internal/ent/modelprobe"
 	"github.com/looplj/axonhub/internal/ent/predicate"
 	"github.com/looplj/axonhub/internal/objects"
 )
@@ -187,9 +188,45 @@ func (_u *ModelUpdate) ClearRemark() *ModelUpdate {
 	return _u
 }
 
+// AddModelProbeIDs adds the "model_probes" edge to the ModelProbe entity by IDs.
+func (_u *ModelUpdate) AddModelProbeIDs(ids ...int) *ModelUpdate {
+	_u.mutation.AddModelProbeIDs(ids...)
+	return _u
+}
+
+// AddModelProbes adds the "model_probes" edges to the ModelProbe entity.
+func (_u *ModelUpdate) AddModelProbes(v ...*ModelProbe) *ModelUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddModelProbeIDs(ids...)
+}
+
 // Mutation returns the ModelMutation object of the builder.
 func (_u *ModelUpdate) Mutation() *ModelMutation {
 	return _u.mutation
+}
+
+// ClearModelProbes clears all "model_probes" edges to the ModelProbe entity.
+func (_u *ModelUpdate) ClearModelProbes() *ModelUpdate {
+	_u.mutation.ClearModelProbes()
+	return _u
+}
+
+// RemoveModelProbeIDs removes the "model_probes" edge to ModelProbe entities by IDs.
+func (_u *ModelUpdate) RemoveModelProbeIDs(ids ...int) *ModelUpdate {
+	_u.mutation.RemoveModelProbeIDs(ids...)
+	return _u
+}
+
+// RemoveModelProbes removes "model_probes" edges to ModelProbe entities.
+func (_u *ModelUpdate) RemoveModelProbes(v ...*ModelProbe) *ModelUpdate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveModelProbeIDs(ids...)
 }
 
 // Save executes the query and returns the number of nodes affected by the update operation.
@@ -308,6 +345,51 @@ func (_u *ModelUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.RemarkCleared() {
 		_spec.ClearField(model.FieldRemark, field.TypeString)
+	}
+	if _u.mutation.ModelProbesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   model.ModelProbesTable,
+			Columns: []string{model.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(modelprobe.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedModelProbesIDs(); len(nodes) > 0 && !_u.mutation.ModelProbesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   model.ModelProbesTable,
+			Columns: []string{model.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(modelprobe.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.ModelProbesIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   model.ModelProbesTable,
+			Columns: []string{model.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(modelprobe.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
 	_spec.AddModifiers(_u.modifiers...)
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
@@ -488,9 +570,45 @@ func (_u *ModelUpdateOne) ClearRemark() *ModelUpdateOne {
 	return _u
 }
 
+// AddModelProbeIDs adds the "model_probes" edge to the ModelProbe entity by IDs.
+func (_u *ModelUpdateOne) AddModelProbeIDs(ids ...int) *ModelUpdateOne {
+	_u.mutation.AddModelProbeIDs(ids...)
+	return _u
+}
+
+// AddModelProbes adds the "model_probes" edges to the ModelProbe entity.
+func (_u *ModelUpdateOne) AddModelProbes(v ...*ModelProbe) *ModelUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddModelProbeIDs(ids...)
+}
+
 // Mutation returns the ModelMutation object of the builder.
 func (_u *ModelUpdateOne) Mutation() *ModelMutation {
 	return _u.mutation
+}
+
+// ClearModelProbes clears all "model_probes" edges to the ModelProbe entity.
+func (_u *ModelUpdateOne) ClearModelProbes() *ModelUpdateOne {
+	_u.mutation.ClearModelProbes()
+	return _u
+}
+
+// RemoveModelProbeIDs removes the "model_probes" edge to ModelProbe entities by IDs.
+func (_u *ModelUpdateOne) RemoveModelProbeIDs(ids ...int) *ModelUpdateOne {
+	_u.mutation.RemoveModelProbeIDs(ids...)
+	return _u
+}
+
+// RemoveModelProbes removes "model_probes" edges to ModelProbe entities.
+func (_u *ModelUpdateOne) RemoveModelProbes(v ...*ModelProbe) *ModelUpdateOne {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveModelProbeIDs(ids...)
 }
 
 // Where appends a list predicates to the ModelUpdate builder.
@@ -639,6 +757,51 @@ func (_u *ModelUpdateOne) sqlSave(ctx context.Context) (_node *Model, err error)
 	}
 	if _u.mutation.RemarkCleared() {
 		_spec.ClearField(model.FieldRemark, field.TypeString)
+	}
+	if _u.mutation.ModelProbesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   model.ModelProbesTable,
+			Columns: []string{model.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(modelprobe.FieldID, field.TypeInt),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedModelProbesIDs(); len(nodes) > 0 && !_u.mutation.ModelProbesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   model.ModelProbesTable,
+			Columns: []string{model.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(modelprobe.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.ModelProbesIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   model.ModelProbesTable,
+			Columns: []string{model.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(modelprobe.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
 	_spec.AddModifiers(_u.modifiers...)
 	_node = &Model{config: _u.config}

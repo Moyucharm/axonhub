@@ -59,6 +59,7 @@ const MODELS_QUERY = `
             disableDeveloperSettingsInheritance
             loadBalancerStrategy
             traceStickyMode
+            publicAvailabilityEnabled
             associations {
               type
               priority
@@ -235,6 +236,11 @@ export function useQueryAllModels(args: QueryAllModelsArgs, options?: { enabled?
   });
 }
 
+function invalidateModelAndStatusQueries(queryClient: ReturnType<typeof useQueryClient>) {
+  void queryClient.invalidateQueries({ queryKey: ['models'] });
+  void queryClient.invalidateQueries({ queryKey: ['publicModelStatus'] });
+}
+
 export function useCreateModel() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -246,7 +252,7 @@ export function useCreateModel() {
       await graphqlRequest(CREATE_MODEL_MUTATION, { input, editedPrices });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['models'] });
+      invalidateModelAndStatusQueries(queryClient);
       toast.success(t('models.messages.createSuccess'));
     },
     onError: (error) => {
@@ -265,7 +271,7 @@ export function useBulkCreateModels() {
       await graphqlRequest(BULK_CREATE_MODELS_MUTATION, { inputs });
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ['models'] });
+      invalidateModelAndStatusQueries(queryClient);
       toast.success(t('models.messages.bulkCreateSuccess', { count: variables.length }));
     },
     onError: (error) => {
@@ -284,7 +290,7 @@ export function useUpdateModel() {
       await graphqlRequest(UPDATE_MODEL_MUTATION, variables);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['models'] });
+      invalidateModelAndStatusQueries(queryClient);
       toast.success(t('models.messages.updateSuccess'));
     },
     onError: (error) => {
@@ -303,7 +309,7 @@ export function useDeleteModel() {
       await graphqlRequest(DELETE_MODEL_MUTATION, { id });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['models'] });
+      invalidateModelAndStatusQueries(queryClient);
       toast.success(t('models.messages.deleteSuccess'));
     },
     onError: (error) => {
@@ -329,7 +335,7 @@ export function useUpdateModelStatus() {
       return data.updateModelStatus;
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ['models'] });
+      invalidateModelAndStatusQueries(queryClient);
       const statusKey = variables.status === 'archived' ? 'archiveSuccess' : 'restoreSuccess';
       toast.success(t(`models.messages.${statusKey}`));
     },
@@ -356,7 +362,7 @@ export function useBulkDisableModels() {
       }
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ['models'] });
+      invalidateModelAndStatusQueries(queryClient);
       toast.success(t('models.messages.bulkDisableSuccess', { count: variables.length }));
     },
   });
@@ -378,7 +384,7 @@ export function useBulkEnableModels() {
       }
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ['models'] });
+      invalidateModelAndStatusQueries(queryClient);
       toast.success(t('models.messages.bulkEnableSuccess', { count: variables.length }));
     },
   });

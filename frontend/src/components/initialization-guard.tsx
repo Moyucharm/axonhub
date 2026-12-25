@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useState } from 'react';
 import { useLocation, useRouter } from '@tanstack/react-router';
+import { isPublicStatusPath } from '@/lib/auth-redirect';
 import { useAuthStore } from '@/stores/authStore';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useSystemStatus } from '@/features/auth/data/initialization';
@@ -11,30 +12,36 @@ interface InitializationGuardProps {
 
 export function InitializationGuard({ children }: InitializationGuardProps) {
   const router = useRouter();
-  const isInitializationPage = useLocation({ select: ({ pathname }) => pathname === '/initialization' });
-  const { data: systemStatus, isLoading, error } = useSystemStatus();
+  const pathname = useLocation({ select: ({ pathname }) => pathname });
+  const isInitializationPage = pathname === '/initialization';
+  const isPublicStatusPage = isPublicStatusPath(pathname);
+  const { data: systemStatus, isLoading, error } = useSystemStatus({ enabled: !isPublicStatusPage });
   const { accessToken } = useAuthStore((state) => state.auth);
   const [isNavigating, setIsNavigating] = useState(false);
 
   useEffect(() => {
     // Only redirect if we have data and system is not initialized
-    if (systemStatus && !systemStatus.isInitialized && !isInitializationPage) {
+    if (!isPublicStatusPage && systemStatus && !systemStatus.isInitialized && !isInitializationPage) {
       setIsNavigating(true);
       //@ts-ignore
       router.navigate({ to: '/initialization' }).finally(() => {
         setIsNavigating(false);
       });
     }
-  }, [systemStatus, isInitializationPage, router]);
+  }, [isPublicStatusPage, systemStatus, isInitializationPage, router]);
 
   // Once setup is complete the initialization form must not be reachable.
-  const shouldLeaveInitialization = !!systemStatus?.isInitialized && isInitializationPage;
+  const shouldLeaveInitialization = !isPublicStatusPage && !!systemStatus?.isInitialized && isInitializationPage;
 
   useEffect(() => {
     if (shouldLeaveInitialization) {
       router.navigate({ to: accessToken ? '/' : '/sign-in', replace: true });
     }
   }, [shouldLeaveInitialization, accessToken, router]);
+
+  if (isPublicStatusPage) {
+    return <>{children}</>;
+  }
 
   // Show loading skeleton while checking system status
   if (isLoading) {

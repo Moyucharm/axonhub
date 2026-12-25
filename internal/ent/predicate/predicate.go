@@ -48,6 +48,9 @@ type Invitation func(*sql.Selector)
 // Model is the predicate function for model builders.
 type Model func(*sql.Selector)
 
+// ModelProbe is the predicate function for modelprobe builders.
+type ModelProbe func(*sql.Selector)
+
 // OIDCIdentity is the predicate function for oidcidentity builders.
 type OIDCIdentity func(*sql.Selector)
 

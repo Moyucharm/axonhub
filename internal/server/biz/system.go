@@ -95,6 +95,10 @@ const (
 	// The value is JSON-encoded SystemModelSettings struct.
 	SystemKeyModelSettings = "system_model_settings"
 
+	// SystemKeyPublicStatusModelOrder stores the custom display order (JSON []string of model_id)
+	// for models shown on the public model availability status page.
+	SystemKeyPublicStatusModelOrder = "system_public_status_model_order"
+
 	// SystemKeyChannelSettings is the key used to store channel settings.
 	// The value is JSON-encoded SystemChannelSettings struct.
 	SystemKeyChannelSettings = "system_channel_settings"
@@ -1488,6 +1492,68 @@ func (s *SystemService) SetModelSettings(ctx context.Context, settings SystemMod
 	}
 
 	return s.setSystemValue(ctx, SystemKeyModelSettings, string(jsonBytes))
+}
+
+func normalizePublicStatusModelOrder(modelIDs []string) []string {
+	if len(modelIDs) == 0 {
+		return []string{}
+	}
+
+	seen := make(map[string]struct{}, len(modelIDs))
+	result := make([]string, 0, len(modelIDs))
+	for _, raw := range modelIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		result = append(result, id)
+	}
+	return result
+}
+
+// PublicStatusModelOrder retrieves the custom model display order for the public status page.
+func (s *SystemService) PublicStatusModelOrder(ctx context.Context) ([]string, error) {
+	value, err := s.getSystemValue(ctx, SystemKeyPublicStatusModelOrder)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return []string{}, nil
+		}
+
+		return nil, fmt.Errorf("failed to get public status model order: %w", err)
+	}
+
+	var order []string
+	if err := json.Unmarshal([]byte(value), &order); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal public status model order: %w", err)
+	}
+
+	return normalizePublicStatusModelOrder(order), nil
+}
+
+// PublicStatusModelOrderOrDefault retrieves the custom model display order or returns an empty slice.
+func (s *SystemService) PublicStatusModelOrderOrDefault(ctx context.Context) []string {
+	order, err := s.PublicStatusModelOrder(ctx)
+	if err != nil {
+		log.Warn(ctx, "failed to get public status model order", log.Cause(err))
+		return nil
+	}
+
+	return order
+}
+
+// SetPublicStatusModelOrder saves the custom model display order for the public status page.
+func (s *SystemService) SetPublicStatusModelOrder(ctx context.Context, modelIDs []string) error {
+	normalized := normalizePublicStatusModelOrder(modelIDs)
+	jsonBytes, err := json.Marshal(normalized)
+	if err != nil {
+		return fmt.Errorf("failed to marshal public status model order: %w", err)
+	}
+
+	return s.setSystemValue(ctx, SystemKeyPublicStatusModelOrder, string(jsonBytes))
 }
 
 func normalizeSystemChannelSettings(setting *SystemChannelSettings) {

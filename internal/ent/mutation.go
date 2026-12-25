@@ -25,6 +25,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/datastorage"
 	"github.com/looplj/axonhub/internal/ent/invitation"
 	"github.com/looplj/axonhub/internal/ent/model"
+	"github.com/looplj/axonhub/internal/ent/modelprobe"
 	"github.com/looplj/axonhub/internal/ent/oidcidentity"
 	"github.com/looplj/axonhub/internal/ent/plugin"
 	"github.com/looplj/axonhub/internal/ent/pluginschedule"
@@ -75,6 +76,7 @@ const (
 	TypeDataStorage              = "DataStorage"
 	TypeInvitation               = "Invitation"
 	TypeModel                    = "Model"
+	TypeModelProbe               = "ModelProbe"
 	TypeOIDCIdentity             = "OIDCIdentity"
 	TypePlugin                   = "Plugin"
 	TypePluginSchedule           = "PluginSchedule"
@@ -17154,27 +17156,30 @@ func (m *InvitationMutation) ResetEdge(name string) error {
 // ModelMutation represents an operation that mutates the Model nodes in the graph.
 type ModelMutation struct {
 	config
-	op            Op
-	typ           string
-	id            *int
-	created_at    *time.Time
-	updated_at    *time.Time
-	deleted_at    *int
-	adddeleted_at *int
-	developer     *string
-	model_id      *string
-	_type         *model.Type
-	name          *string
-	icon          *string
-	group         *string
-	model_card    **objects.ModelCard
-	settings      **objects.ModelSettings
-	status        *model.Status
-	remark        *string
-	clearedFields map[string]struct{}
-	done          bool
-	oldValue      func(context.Context) (*Model, error)
-	predicates    []predicate.Model
+	op                  Op
+	typ                 string
+	id                  *int
+	created_at          *time.Time
+	updated_at          *time.Time
+	deleted_at          *int
+	adddeleted_at       *int
+	developer           *string
+	model_id            *string
+	_type               *model.Type
+	name                *string
+	icon                *string
+	group               *string
+	model_card          **objects.ModelCard
+	settings            **objects.ModelSettings
+	status              *model.Status
+	remark              *string
+	clearedFields       map[string]struct{}
+	model_probes        map[int]struct{}
+	removedmodel_probes map[int]struct{}
+	clearedmodel_probes bool
+	done                bool
+	oldValue            func(context.Context) (*Model, error)
+	predicates          []predicate.Model
 }
 
 var _ ent.Mutation = (*ModelMutation)(nil)
@@ -17776,6 +17781,60 @@ func (m *ModelMutation) ResetRemark() {
 	delete(m.clearedFields, model.FieldRemark)
 }
 
+// AddModelProbeIDs adds the "model_probes" edge to the ModelProbe entity by ids.
+func (m *ModelMutation) AddModelProbeIDs(ids ...int) {
+	if m.model_probes == nil {
+		m.model_probes = make(map[int]struct{})
+	}
+	for i := range ids {
+		m.model_probes[ids[i]] = struct{}{}
+	}
+}
+
+// ClearModelProbes clears the "model_probes" edge to the ModelProbe entity.
+func (m *ModelMutation) ClearModelProbes() {
+	m.clearedmodel_probes = true
+}
+
+// ModelProbesCleared reports if the "model_probes" edge to the ModelProbe entity was cleared.
+func (m *ModelMutation) ModelProbesCleared() bool {
+	return m.clearedmodel_probes
+}
+
+// RemoveModelProbeIDs removes the "model_probes" edge to the ModelProbe entity by IDs.
+func (m *ModelMutation) RemoveModelProbeIDs(ids ...int) {
+	if m.removedmodel_probes == nil {
+		m.removedmodel_probes = make(map[int]struct{})
+	}
+	for i := range ids {
+		delete(m.model_probes, ids[i])
+		m.removedmodel_probes[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedModelProbes returns the removed IDs of the "model_probes" edge to the ModelProbe entity.
+func (m *ModelMutation) RemovedModelProbesIDs() (ids []int) {
+	for id := range m.removedmodel_probes {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ModelProbesIDs returns the "model_probes" edge IDs in the mutation.
+func (m *ModelMutation) ModelProbesIDs() (ids []int) {
+	for id := range m.model_probes {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetModelProbes resets all changes to the "model_probes" edge.
+func (m *ModelMutation) ResetModelProbes() {
+	m.model_probes = nil
+	m.clearedmodel_probes = false
+	m.removedmodel_probes = nil
+}
+
 // Where appends a list predicates to the ModelMutation builder.
 func (m *ModelMutation) Where(ps ...predicate.Model) {
 	m.predicates = append(m.predicates, ps...)
@@ -18137,50 +18196,947 @@ func (m *ModelMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *ModelMutation) AddedEdges() []string {
-	edges := make([]string, 0, 0)
+	edges := make([]string, 0, 1)
+	if m.model_probes != nil {
+		edges = append(edges, model.EdgeModelProbes)
+	}
 	return edges
 }
 
 // AddedIDs returns all IDs (to other nodes) that were added for the given edge
 // name in this mutation.
 func (m *ModelMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case model.EdgeModelProbes:
+		ids := make([]ent.Value, 0, len(m.model_probes))
+		for id := range m.model_probes {
+			ids = append(ids, id)
+		}
+		return ids
+	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *ModelMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 0)
+	edges := make([]string, 0, 1)
+	if m.removedmodel_probes != nil {
+		edges = append(edges, model.EdgeModelProbes)
+	}
 	return edges
 }
 
 // RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
 // the given name in this mutation.
 func (m *ModelMutation) RemovedIDs(name string) []ent.Value {
+	switch name {
+	case model.EdgeModelProbes:
+		ids := make([]ent.Value, 0, len(m.removedmodel_probes))
+		for id := range m.removedmodel_probes {
+			ids = append(ids, id)
+		}
+		return ids
+	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *ModelMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 0)
+	edges := make([]string, 0, 1)
+	if m.clearedmodel_probes {
+		edges = append(edges, model.EdgeModelProbes)
+	}
 	return edges
 }
 
 // EdgeCleared returns a boolean which indicates if the edge with the given name
 // was cleared in this mutation.
 func (m *ModelMutation) EdgeCleared(name string) bool {
+	switch name {
+	case model.EdgeModelProbes:
+		return m.clearedmodel_probes
+	}
 	return false
 }
 
 // ClearEdge clears the value of the edge with the given name. It returns an error
 // if that edge is not defined in the schema.
 func (m *ModelMutation) ClearEdge(name string) error {
+	switch name {
+	}
 	return fmt.Errorf("unknown Model unique edge %s", name)
 }
 
 // ResetEdge resets all changes to the edge with the given name in this mutation.
 // It returns an error if the edge is not defined in the schema.
 func (m *ModelMutation) ResetEdge(name string) error {
+	switch name {
+	case model.EdgeModelProbes:
+		m.ResetModelProbes()
+		return nil
+	}
 	return fmt.Errorf("unknown Model edge %s", name)
+}
+
+// ModelProbeMutation represents an operation that mutates the ModelProbe nodes in the graph.
+type ModelProbeMutation struct {
+	config
+	op                            Op
+	typ                           string
+	id                            *int
+	total_request_count           *int
+	addtotal_request_count        *int
+	success_request_count         *int
+	addsuccess_request_count      *int
+	avg_tokens_per_second         *float64
+	addavg_tokens_per_second      *float64
+	avg_time_to_first_token_ms    *float64
+	addavg_time_to_first_token_ms *float64
+	timestamp                     *int64
+	addtimestamp                  *int64
+	clearedFields                 map[string]struct{}
+	model                         *int
+	clearedmodel                  bool
+	done                          bool
+	oldValue                      func(context.Context) (*ModelProbe, error)
+	predicates                    []predicate.ModelProbe
+}
+
+var _ ent.Mutation = (*ModelProbeMutation)(nil)
+
+// modelprobeOption allows management of the mutation configuration using functional options.
+type modelprobeOption func(*ModelProbeMutation)
+
+// newModelProbeMutation creates new mutation for the ModelProbe entity.
+func newModelProbeMutation(c config, op Op, opts ...modelprobeOption) *ModelProbeMutation {
+	m := &ModelProbeMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeModelProbe,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withModelProbeID sets the ID field of the mutation.
+func withModelProbeID(id int) modelprobeOption {
+	return func(m *ModelProbeMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ModelProbe
+		)
+		m.oldValue = func(ctx context.Context) (*ModelProbe, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ModelProbe.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withModelProbe sets the old ModelProbe of the mutation.
+func withModelProbe(node *ModelProbe) modelprobeOption {
+	return func(m *ModelProbeMutation) {
+		m.oldValue = func(context.Context) (*ModelProbe, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ModelProbeMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ModelProbeMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ModelProbeMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ModelProbeMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().ModelProbe.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetModelID sets the "model_id" field.
+func (m *ModelProbeMutation) SetModelID(i int) {
+	m.model = &i
+}
+
+// ModelID returns the value of the "model_id" field in the mutation.
+func (m *ModelProbeMutation) ModelID() (r int, exists bool) {
+	v := m.model
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldModelID returns the old "model_id" field's value of the ModelProbe entity.
+// If the ModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ModelProbeMutation) OldModelID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldModelID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldModelID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldModelID: %w", err)
+	}
+	return oldValue.ModelID, nil
+}
+
+// ResetModelID resets all changes to the "model_id" field.
+func (m *ModelProbeMutation) ResetModelID() {
+	m.model = nil
+}
+
+// SetTotalRequestCount sets the "total_request_count" field.
+func (m *ModelProbeMutation) SetTotalRequestCount(i int) {
+	m.total_request_count = &i
+	m.addtotal_request_count = nil
+}
+
+// TotalRequestCount returns the value of the "total_request_count" field in the mutation.
+func (m *ModelProbeMutation) TotalRequestCount() (r int, exists bool) {
+	v := m.total_request_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTotalRequestCount returns the old "total_request_count" field's value of the ModelProbe entity.
+// If the ModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ModelProbeMutation) OldTotalRequestCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTotalRequestCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTotalRequestCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTotalRequestCount: %w", err)
+	}
+	return oldValue.TotalRequestCount, nil
+}
+
+// AddTotalRequestCount adds i to the "total_request_count" field.
+func (m *ModelProbeMutation) AddTotalRequestCount(i int) {
+	if m.addtotal_request_count != nil {
+		*m.addtotal_request_count += i
+	} else {
+		m.addtotal_request_count = &i
+	}
+}
+
+// AddedTotalRequestCount returns the value that was added to the "total_request_count" field in this mutation.
+func (m *ModelProbeMutation) AddedTotalRequestCount() (r int, exists bool) {
+	v := m.addtotal_request_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTotalRequestCount resets all changes to the "total_request_count" field.
+func (m *ModelProbeMutation) ResetTotalRequestCount() {
+	m.total_request_count = nil
+	m.addtotal_request_count = nil
+}
+
+// SetSuccessRequestCount sets the "success_request_count" field.
+func (m *ModelProbeMutation) SetSuccessRequestCount(i int) {
+	m.success_request_count = &i
+	m.addsuccess_request_count = nil
+}
+
+// SuccessRequestCount returns the value of the "success_request_count" field in the mutation.
+func (m *ModelProbeMutation) SuccessRequestCount() (r int, exists bool) {
+	v := m.success_request_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSuccessRequestCount returns the old "success_request_count" field's value of the ModelProbe entity.
+// If the ModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ModelProbeMutation) OldSuccessRequestCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSuccessRequestCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSuccessRequestCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSuccessRequestCount: %w", err)
+	}
+	return oldValue.SuccessRequestCount, nil
+}
+
+// AddSuccessRequestCount adds i to the "success_request_count" field.
+func (m *ModelProbeMutation) AddSuccessRequestCount(i int) {
+	if m.addsuccess_request_count != nil {
+		*m.addsuccess_request_count += i
+	} else {
+		m.addsuccess_request_count = &i
+	}
+}
+
+// AddedSuccessRequestCount returns the value that was added to the "success_request_count" field in this mutation.
+func (m *ModelProbeMutation) AddedSuccessRequestCount() (r int, exists bool) {
+	v := m.addsuccess_request_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSuccessRequestCount resets all changes to the "success_request_count" field.
+func (m *ModelProbeMutation) ResetSuccessRequestCount() {
+	m.success_request_count = nil
+	m.addsuccess_request_count = nil
+}
+
+// SetAvgTokensPerSecond sets the "avg_tokens_per_second" field.
+func (m *ModelProbeMutation) SetAvgTokensPerSecond(f float64) {
+	m.avg_tokens_per_second = &f
+	m.addavg_tokens_per_second = nil
+}
+
+// AvgTokensPerSecond returns the value of the "avg_tokens_per_second" field in the mutation.
+func (m *ModelProbeMutation) AvgTokensPerSecond() (r float64, exists bool) {
+	v := m.avg_tokens_per_second
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAvgTokensPerSecond returns the old "avg_tokens_per_second" field's value of the ModelProbe entity.
+// If the ModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ModelProbeMutation) OldAvgTokensPerSecond(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAvgTokensPerSecond is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAvgTokensPerSecond requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAvgTokensPerSecond: %w", err)
+	}
+	return oldValue.AvgTokensPerSecond, nil
+}
+
+// AddAvgTokensPerSecond adds f to the "avg_tokens_per_second" field.
+func (m *ModelProbeMutation) AddAvgTokensPerSecond(f float64) {
+	if m.addavg_tokens_per_second != nil {
+		*m.addavg_tokens_per_second += f
+	} else {
+		m.addavg_tokens_per_second = &f
+	}
+}
+
+// AddedAvgTokensPerSecond returns the value that was added to the "avg_tokens_per_second" field in this mutation.
+func (m *ModelProbeMutation) AddedAvgTokensPerSecond() (r float64, exists bool) {
+	v := m.addavg_tokens_per_second
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearAvgTokensPerSecond clears the value of the "avg_tokens_per_second" field.
+func (m *ModelProbeMutation) ClearAvgTokensPerSecond() {
+	m.avg_tokens_per_second = nil
+	m.addavg_tokens_per_second = nil
+	m.clearedFields[modelprobe.FieldAvgTokensPerSecond] = struct{}{}
+}
+
+// AvgTokensPerSecondCleared returns if the "avg_tokens_per_second" field was cleared in this mutation.
+func (m *ModelProbeMutation) AvgTokensPerSecondCleared() bool {
+	_, ok := m.clearedFields[modelprobe.FieldAvgTokensPerSecond]
+	return ok
+}
+
+// ResetAvgTokensPerSecond resets all changes to the "avg_tokens_per_second" field.
+func (m *ModelProbeMutation) ResetAvgTokensPerSecond() {
+	m.avg_tokens_per_second = nil
+	m.addavg_tokens_per_second = nil
+	delete(m.clearedFields, modelprobe.FieldAvgTokensPerSecond)
+}
+
+// SetAvgTimeToFirstTokenMs sets the "avg_time_to_first_token_ms" field.
+func (m *ModelProbeMutation) SetAvgTimeToFirstTokenMs(f float64) {
+	m.avg_time_to_first_token_ms = &f
+	m.addavg_time_to_first_token_ms = nil
+}
+
+// AvgTimeToFirstTokenMs returns the value of the "avg_time_to_first_token_ms" field in the mutation.
+func (m *ModelProbeMutation) AvgTimeToFirstTokenMs() (r float64, exists bool) {
+	v := m.avg_time_to_first_token_ms
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAvgTimeToFirstTokenMs returns the old "avg_time_to_first_token_ms" field's value of the ModelProbe entity.
+// If the ModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ModelProbeMutation) OldAvgTimeToFirstTokenMs(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAvgTimeToFirstTokenMs is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAvgTimeToFirstTokenMs requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAvgTimeToFirstTokenMs: %w", err)
+	}
+	return oldValue.AvgTimeToFirstTokenMs, nil
+}
+
+// AddAvgTimeToFirstTokenMs adds f to the "avg_time_to_first_token_ms" field.
+func (m *ModelProbeMutation) AddAvgTimeToFirstTokenMs(f float64) {
+	if m.addavg_time_to_first_token_ms != nil {
+		*m.addavg_time_to_first_token_ms += f
+	} else {
+		m.addavg_time_to_first_token_ms = &f
+	}
+}
+
+// AddedAvgTimeToFirstTokenMs returns the value that was added to the "avg_time_to_first_token_ms" field in this mutation.
+func (m *ModelProbeMutation) AddedAvgTimeToFirstTokenMs() (r float64, exists bool) {
+	v := m.addavg_time_to_first_token_ms
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearAvgTimeToFirstTokenMs clears the value of the "avg_time_to_first_token_ms" field.
+func (m *ModelProbeMutation) ClearAvgTimeToFirstTokenMs() {
+	m.avg_time_to_first_token_ms = nil
+	m.addavg_time_to_first_token_ms = nil
+	m.clearedFields[modelprobe.FieldAvgTimeToFirstTokenMs] = struct{}{}
+}
+
+// AvgTimeToFirstTokenMsCleared returns if the "avg_time_to_first_token_ms" field was cleared in this mutation.
+func (m *ModelProbeMutation) AvgTimeToFirstTokenMsCleared() bool {
+	_, ok := m.clearedFields[modelprobe.FieldAvgTimeToFirstTokenMs]
+	return ok
+}
+
+// ResetAvgTimeToFirstTokenMs resets all changes to the "avg_time_to_first_token_ms" field.
+func (m *ModelProbeMutation) ResetAvgTimeToFirstTokenMs() {
+	m.avg_time_to_first_token_ms = nil
+	m.addavg_time_to_first_token_ms = nil
+	delete(m.clearedFields, modelprobe.FieldAvgTimeToFirstTokenMs)
+}
+
+// SetTimestamp sets the "timestamp" field.
+func (m *ModelProbeMutation) SetTimestamp(i int64) {
+	m.timestamp = &i
+	m.addtimestamp = nil
+}
+
+// Timestamp returns the value of the "timestamp" field in the mutation.
+func (m *ModelProbeMutation) Timestamp() (r int64, exists bool) {
+	v := m.timestamp
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTimestamp returns the old "timestamp" field's value of the ModelProbe entity.
+// If the ModelProbe object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ModelProbeMutation) OldTimestamp(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTimestamp is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTimestamp requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTimestamp: %w", err)
+	}
+	return oldValue.Timestamp, nil
+}
+
+// AddTimestamp adds i to the "timestamp" field.
+func (m *ModelProbeMutation) AddTimestamp(i int64) {
+	if m.addtimestamp != nil {
+		*m.addtimestamp += i
+	} else {
+		m.addtimestamp = &i
+	}
+}
+
+// AddedTimestamp returns the value that was added to the "timestamp" field in this mutation.
+func (m *ModelProbeMutation) AddedTimestamp() (r int64, exists bool) {
+	v := m.addtimestamp
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTimestamp resets all changes to the "timestamp" field.
+func (m *ModelProbeMutation) ResetTimestamp() {
+	m.timestamp = nil
+	m.addtimestamp = nil
+}
+
+// ClearModel clears the "model" edge to the Model entity.
+func (m *ModelProbeMutation) ClearModel() {
+	m.clearedmodel = true
+	m.clearedFields[modelprobe.FieldModelID] = struct{}{}
+}
+
+// ModelCleared reports if the "model" edge to the Model entity was cleared.
+func (m *ModelProbeMutation) ModelCleared() bool {
+	return m.clearedmodel
+}
+
+// ModelIDs returns the "model" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ModelID instead. It exists only for internal usage by the builders.
+func (m *ModelProbeMutation) ModelIDs() (ids []int) {
+	if id := m.model; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetModel resets all changes to the "model" edge.
+func (m *ModelProbeMutation) ResetModel() {
+	m.model = nil
+	m.clearedmodel = false
+}
+
+// Where appends a list predicates to the ModelProbeMutation builder.
+func (m *ModelProbeMutation) Where(ps ...predicate.ModelProbe) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the ModelProbeMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *ModelProbeMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.ModelProbe, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *ModelProbeMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *ModelProbeMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (ModelProbe).
+func (m *ModelProbeMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *ModelProbeMutation) Fields() []string {
+	fields := make([]string, 0, 6)
+	if m.model != nil {
+		fields = append(fields, modelprobe.FieldModelID)
+	}
+	if m.total_request_count != nil {
+		fields = append(fields, modelprobe.FieldTotalRequestCount)
+	}
+	if m.success_request_count != nil {
+		fields = append(fields, modelprobe.FieldSuccessRequestCount)
+	}
+	if m.avg_tokens_per_second != nil {
+		fields = append(fields, modelprobe.FieldAvgTokensPerSecond)
+	}
+	if m.avg_time_to_first_token_ms != nil {
+		fields = append(fields, modelprobe.FieldAvgTimeToFirstTokenMs)
+	}
+	if m.timestamp != nil {
+		fields = append(fields, modelprobe.FieldTimestamp)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *ModelProbeMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case modelprobe.FieldModelID:
+		return m.ModelID()
+	case modelprobe.FieldTotalRequestCount:
+		return m.TotalRequestCount()
+	case modelprobe.FieldSuccessRequestCount:
+		return m.SuccessRequestCount()
+	case modelprobe.FieldAvgTokensPerSecond:
+		return m.AvgTokensPerSecond()
+	case modelprobe.FieldAvgTimeToFirstTokenMs:
+		return m.AvgTimeToFirstTokenMs()
+	case modelprobe.FieldTimestamp:
+		return m.Timestamp()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ModelProbeMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case modelprobe.FieldModelID:
+		return m.OldModelID(ctx)
+	case modelprobe.FieldTotalRequestCount:
+		return m.OldTotalRequestCount(ctx)
+	case modelprobe.FieldSuccessRequestCount:
+		return m.OldSuccessRequestCount(ctx)
+	case modelprobe.FieldAvgTokensPerSecond:
+		return m.OldAvgTokensPerSecond(ctx)
+	case modelprobe.FieldAvgTimeToFirstTokenMs:
+		return m.OldAvgTimeToFirstTokenMs(ctx)
+	case modelprobe.FieldTimestamp:
+		return m.OldTimestamp(ctx)
+	}
+	return nil, fmt.Errorf("unknown ModelProbe field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ModelProbeMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case modelprobe.FieldModelID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetModelID(v)
+		return nil
+	case modelprobe.FieldTotalRequestCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTotalRequestCount(v)
+		return nil
+	case modelprobe.FieldSuccessRequestCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSuccessRequestCount(v)
+		return nil
+	case modelprobe.FieldAvgTokensPerSecond:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAvgTokensPerSecond(v)
+		return nil
+	case modelprobe.FieldAvgTimeToFirstTokenMs:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAvgTimeToFirstTokenMs(v)
+		return nil
+	case modelprobe.FieldTimestamp:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTimestamp(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ModelProbe field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *ModelProbeMutation) AddedFields() []string {
+	var fields []string
+	if m.addtotal_request_count != nil {
+		fields = append(fields, modelprobe.FieldTotalRequestCount)
+	}
+	if m.addsuccess_request_count != nil {
+		fields = append(fields, modelprobe.FieldSuccessRequestCount)
+	}
+	if m.addavg_tokens_per_second != nil {
+		fields = append(fields, modelprobe.FieldAvgTokensPerSecond)
+	}
+	if m.addavg_time_to_first_token_ms != nil {
+		fields = append(fields, modelprobe.FieldAvgTimeToFirstTokenMs)
+	}
+	if m.addtimestamp != nil {
+		fields = append(fields, modelprobe.FieldTimestamp)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *ModelProbeMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case modelprobe.FieldTotalRequestCount:
+		return m.AddedTotalRequestCount()
+	case modelprobe.FieldSuccessRequestCount:
+		return m.AddedSuccessRequestCount()
+	case modelprobe.FieldAvgTokensPerSecond:
+		return m.AddedAvgTokensPerSecond()
+	case modelprobe.FieldAvgTimeToFirstTokenMs:
+		return m.AddedAvgTimeToFirstTokenMs()
+	case modelprobe.FieldTimestamp:
+		return m.AddedTimestamp()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *ModelProbeMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case modelprobe.FieldTotalRequestCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTotalRequestCount(v)
+		return nil
+	case modelprobe.FieldSuccessRequestCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSuccessRequestCount(v)
+		return nil
+	case modelprobe.FieldAvgTokensPerSecond:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddAvgTokensPerSecond(v)
+		return nil
+	case modelprobe.FieldAvgTimeToFirstTokenMs:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddAvgTimeToFirstTokenMs(v)
+		return nil
+	case modelprobe.FieldTimestamp:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTimestamp(v)
+		return nil
+	}
+	return fmt.Errorf("unknown ModelProbe numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *ModelProbeMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(modelprobe.FieldAvgTokensPerSecond) {
+		fields = append(fields, modelprobe.FieldAvgTokensPerSecond)
+	}
+	if m.FieldCleared(modelprobe.FieldAvgTimeToFirstTokenMs) {
+		fields = append(fields, modelprobe.FieldAvgTimeToFirstTokenMs)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *ModelProbeMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *ModelProbeMutation) ClearField(name string) error {
+	switch name {
+	case modelprobe.FieldAvgTokensPerSecond:
+		m.ClearAvgTokensPerSecond()
+		return nil
+	case modelprobe.FieldAvgTimeToFirstTokenMs:
+		m.ClearAvgTimeToFirstTokenMs()
+		return nil
+	}
+	return fmt.Errorf("unknown ModelProbe nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *ModelProbeMutation) ResetField(name string) error {
+	switch name {
+	case modelprobe.FieldModelID:
+		m.ResetModelID()
+		return nil
+	case modelprobe.FieldTotalRequestCount:
+		m.ResetTotalRequestCount()
+		return nil
+	case modelprobe.FieldSuccessRequestCount:
+		m.ResetSuccessRequestCount()
+		return nil
+	case modelprobe.FieldAvgTokensPerSecond:
+		m.ResetAvgTokensPerSecond()
+		return nil
+	case modelprobe.FieldAvgTimeToFirstTokenMs:
+		m.ResetAvgTimeToFirstTokenMs()
+		return nil
+	case modelprobe.FieldTimestamp:
+		m.ResetTimestamp()
+		return nil
+	}
+	return fmt.Errorf("unknown ModelProbe field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *ModelProbeMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.model != nil {
+		edges = append(edges, modelprobe.EdgeModel)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *ModelProbeMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case modelprobe.EdgeModel:
+		if id := m.model; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *ModelProbeMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *ModelProbeMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *ModelProbeMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedmodel {
+		edges = append(edges, modelprobe.EdgeModel)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *ModelProbeMutation) EdgeCleared(name string) bool {
+	switch name {
+	case modelprobe.EdgeModel:
+		return m.clearedmodel
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *ModelProbeMutation) ClearEdge(name string) error {
+	switch name {
+	case modelprobe.EdgeModel:
+		m.ClearModel()
+		return nil
+	}
+	return fmt.Errorf("unknown ModelProbe unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *ModelProbeMutation) ResetEdge(name string) error {
+	switch name {
+	case modelprobe.EdgeModel:
+		m.ResetModel()
+		return nil
+	}
+	return fmt.Errorf("unknown ModelProbe edge %s", name)
 }
 
 // OIDCIdentityMutation represents an operation that mutates the OIDCIdentity nodes in the graph.

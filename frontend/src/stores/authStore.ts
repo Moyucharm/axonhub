@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 export const ACCESS_TOKEN = 'axonhub_access_token';
-const USER_INFO = 'axonhub_user_info';
+export const USER_INFO = 'axonhub_user_info';
 
 interface Role {
   code: string;
@@ -65,7 +65,7 @@ export const removeTokenFromStorage = (): void => {
   }
 };
 
-const getUserFromStorage = (): AuthUser | null => {
+export const getUserFromStorage = (): AuthUser | null => {
   try {
     const userStr = localStorage.getItem(USER_INFO);
     return userStr ? JSON.parse(userStr) : null;

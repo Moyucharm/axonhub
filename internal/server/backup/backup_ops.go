@@ -113,6 +113,7 @@ var systemConfigBackupKeys = []string{
 	biz.SystemKeyRetryPolicy,
 	biz.SystemKeyWebhookNotifierConfig,
 	biz.SystemKeyModelSettings,
+	biz.SystemKeyPublicStatusModelOrder,
 	biz.SystemKeyChannelSettings,
 	biz.SystemKeyGeneralSettings,
 	biz.SystemKeyUserAgentPassThrough,

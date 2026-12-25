@@ -15,6 +15,7 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { AutoComplete } from '@/components/auto-complete';
 import { AutoCompleteSelect } from '@/components/auto-complete-select';
@@ -32,7 +33,7 @@ import {
   ModelType,
   modelTypeSchema,
   referencePriceFields,
-  normalizeModelRoutingPolicyValue,
+  buildModelSettings,
   updateModelInputSchema,
 } from '../data/schema';
 
@@ -122,7 +123,7 @@ export function ModelsActionDialog() {
       icon: '',
       group: '',
       modelCard: {},
-      settings: { associations: [], loadBalancerStrategy: 'default', traceStickyMode: 'default' },
+      settings: { associations: [], loadBalancerStrategy: 'default', traceStickyMode: 'default', publicAvailabilityEnabled: false },
       remark: '',
     },
   });
@@ -144,12 +145,7 @@ export function ModelsActionDialog() {
         icon: currentRow.icon,
         group: currentRow.group,
         modelCard,
-        settings: {
-          ...currentRow.settings,
-          associations: currentRow.settings?.associations ?? [],
-          loadBalancerStrategy: normalizeModelRoutingPolicyValue(currentRow.settings?.loadBalancerStrategy),
-          traceStickyMode: normalizeModelRoutingPolicyValue(currentRow.settings?.traceStickyMode),
-        },
+        settings: buildModelSettings(currentRow.settings),
         remark: currentRow.remark || '',
       });
       setSelectedProvider(currentRow.developer);
@@ -164,7 +160,7 @@ export function ModelsActionDialog() {
         icon: '',
         group: '',
         modelCard: {},
-        settings: { associations: [], loadBalancerStrategy: 'default', traceStickyMode: 'default' },
+        settings: buildModelSettings(),
         remark: '',
       });
       setSelectedProvider('');
@@ -453,6 +449,22 @@ export function ModelsActionDialog() {
                           <Textarea {...field} value={field.value || ''} />
                         </FormControl>
                         <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name='settings.publicAvailabilityEnabled'
+                    render={({ field }) => (
+                      <FormItem className='flex flex-row items-center justify-between gap-3 rounded-lg border p-3'>
+                        <div className='space-y-0.5'>
+                          <FormLabel className='text-sm font-medium'>{t('models.fields.publicAvailability')}</FormLabel>
+                          <p className='text-muted-foreground text-xs'>{t('models.fields.publicAvailabilityDescription')}</p>
+                        </div>
+                        <FormControl>
+                          <Switch checked={Boolean(field.value)} onCheckedChange={field.onChange} data-testid='model-public-availability-switch' />
+                        </FormControl>
                       </FormItem>
                     )}
                   />

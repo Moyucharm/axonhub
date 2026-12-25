@@ -1,3 +1,4 @@
+import { PublicStatusOrderingDialog } from '@/features/public-status/components/public-status-ordering-dialog';
 import { ModelsCatalogImport } from './models-catalog-import';
 import { useModels } from '../context/models-context';
 import { ModelsActionDialog } from './models-action-dialog';
@@ -11,7 +12,7 @@ import { ModelSettingsDialog } from './models-settings-dialog';
 import { ModelsUnassociatedDialog } from './models-unassociated-dialog';
 
 export function ModelsDialogs() {
-  const { open } = useModels();
+  const { open, setOpen } = useModels();
 
   return (
     <>
@@ -23,6 +24,10 @@ export function ModelsDialogs() {
       {(open === 'association' || open === 'developerAssociation') && <ModelsAssociationDialog />}
       {open === 'settings' && <ModelSettingsDialog />}
       {open === 'unassociated' && <ModelsUnassociatedDialog />}
+      <PublicStatusOrderingDialog
+        open={open === 'publicStatusOrdering'}
+        onOpenChange={(nextOpen) => setOpen(nextOpen ? 'publicStatusOrdering' : null)}
+      />
       <ModelsBulkDisableDialog />
       <ModelsBulkEnableDialog />
     </>

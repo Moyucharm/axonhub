@@ -447,6 +447,30 @@ func (f ModelMutationRuleFunc) EvalMutation(ctx context.Context, m ent.Mutation)
 	return Denyf("ent/privacy: unexpected mutation type %T, expect *ent.ModelMutation", m)
 }
 
+// The ModelProbeQueryRuleFunc type is an adapter to allow the use of ordinary
+// functions as a query rule.
+type ModelProbeQueryRuleFunc func(context.Context, *ent.ModelProbeQuery) error
+
+// EvalQuery return f(ctx, q).
+func (f ModelProbeQueryRuleFunc) EvalQuery(ctx context.Context, q ent.Query) error {
+	if q, ok := q.(*ent.ModelProbeQuery); ok {
+		return f(ctx, q)
+	}
+	return Denyf("ent/privacy: unexpected query type %T, expect *ent.ModelProbeQuery", q)
+}
+
+// The ModelProbeMutationRuleFunc type is an adapter to allow the use of ordinary
+// functions as a mutation rule.
+type ModelProbeMutationRuleFunc func(context.Context, *ent.ModelProbeMutation) error
+
+// EvalMutation calls f(ctx, m).
+func (f ModelProbeMutationRuleFunc) EvalMutation(ctx context.Context, m ent.Mutation) error {
+	if m, ok := m.(*ent.ModelProbeMutation); ok {
+		return f(ctx, m)
+	}
+	return Denyf("ent/privacy: unexpected mutation type %T, expect *ent.ModelProbeMutation", m)
+}
+
 // The OIDCIdentityQueryRuleFunc type is an adapter to allow the use of ordinary
 // functions as a query rule.
 type OIDCIdentityQueryRuleFunc func(context.Context, *ent.OIDCIdentityQuery) error
@@ -1062,6 +1086,8 @@ func queryFilter(q ent.Query) (Filter, error) {
 		return q.Filter(), nil
 	case *ent.ModelQuery:
 		return q.Filter(), nil
+	case *ent.ModelProbeQuery:
+		return q.Filter(), nil
 	case *ent.OIDCIdentityQuery:
 		return q.Filter(), nil
 	case *ent.PluginQuery:
@@ -1142,6 +1168,8 @@ func mutationFilter(m ent.Mutation) (Filter, error) {
 	case *ent.InvitationMutation:
 		return m.Filter(), nil
 	case *ent.ModelMutation:
+		return m.Filter(), nil
+	case *ent.ModelProbeMutation:
 		return m.Filter(), nil
 	case *ent.OIDCIdentityMutation:
 		return m.Filter(), nil

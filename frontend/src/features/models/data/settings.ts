@@ -1,0 +1,42 @@
+// 职责: 提供模型设置对象的规范化与增量构造纯函数，避免多处表单保存时手拼全量配置漏字段。
+// 关联文件:
+//   frontend/src/features/models/data/schema.ts
+//   frontend/src/features/models/components/models-action-dialog.tsx
+//   frontend/src/features/models/components/models-association-dialog.tsx
+//   frontend/src/features/models/components/models-columns.tsx
+// 遵循的 Rules:
+//   .agents/rules/frontend-general.md
+
+export interface ModelSettingsShape<TAssociation = unknown> {
+  disableDeveloperSettingsInheritance: boolean;
+  associations: TAssociation[];
+  loadBalancerStrategy: 'default' | 'adaptive' | 'weight-adaptive' | 'failover' | 'circuit-breaker' | 'round-robin';
+  traceStickyMode: 'default' | 'disabled' | 'prefer_previous_channel';
+  publicAvailabilityEnabled: boolean;
+}
+
+export function normalizeModelRoutingPolicyValue(value?: string | null): string {
+  if (!value || value === 'system_default') {
+    return 'default';
+  }
+
+  return value;
+}
+
+export function buildModelSettings<TAssociation = unknown>(
+  current?: Partial<ModelSettingsShape<TAssociation>> | null,
+  patch?: Partial<ModelSettingsShape<TAssociation>>
+): ModelSettingsShape<TAssociation> {
+  return {
+    disableDeveloperSettingsInheritance:
+      patch?.disableDeveloperSettingsInheritance ?? current?.disableDeveloperSettingsInheritance ?? false,
+    associations: patch?.associations ?? current?.associations ?? [],
+    loadBalancerStrategy: normalizeModelRoutingPolicyValue(
+      patch?.loadBalancerStrategy ?? current?.loadBalancerStrategy
+    ) as ModelSettingsShape<TAssociation>['loadBalancerStrategy'],
+    traceStickyMode: normalizeModelRoutingPolicyValue(
+      patch?.traceStickyMode ?? current?.traceStickyMode
+    ) as ModelSettingsShape<TAssociation>['traceStickyMode'],
+    publicAvailabilityEnabled: patch?.publicAvailabilityEnabled ?? current?.publicAvailabilityEnabled ?? false,
+  };
+}

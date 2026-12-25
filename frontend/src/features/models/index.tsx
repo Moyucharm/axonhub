@@ -1,7 +1,8 @@
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import { SortingState } from '@tanstack/react-table';
-import { IconPlus, IconDownload, IconSettings, IconAlertCircle } from '@tabler/icons-react';
+import { IconPlus, IconDownload, IconSettings, IconAlertCircle, IconActivity, IconArrowsSort } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
+import { appPath } from '@/lib/app-path';
 import { useDebounce } from '@/hooks/use-debounce';
 import { usePermissions } from '@/hooks/usePermissions';
 import { revealFocusedHorizontalButton, useHorizontalScroll } from '@/hooks/use-horizontal-scroll';
@@ -140,12 +141,39 @@ function DetectUnassociatedButton() {
   );
 }
 
+function PublicStatusLinkButton() {
+  const { t } = useTranslation();
+
+  return (
+    <Button variant='outline' className='shrink-0' asChild>
+      <a href={appPath('/status')} target='_blank' rel='noopener noreferrer'>
+        <IconActivity className='mr-2 h-4 w-4' />
+        {t('models.actions.publicStatusPage')}
+      </a>
+    </Button>
+  );
+}
+
+function PublicStatusOrderingButton() {
+  const { t } = useTranslation();
+  const { setOpen } = useModels();
+
+  return (
+    <Button variant='outline' className='shrink-0' onClick={() => setOpen('publicStatusOrdering')}>
+      <IconArrowsSort className='mr-2 h-4 w-4' />
+      {t('models.actions.publicStatusOrdering')}
+    </Button>
+  );
+}
+
 function ActionButtons() {
   const { hasSystemScope } = usePermissions();
-  const canImport = hasSystemScope('write_channels');
+  const canManageSystemModels = hasSystemScope('write_channels');
   const scrollRef = useHorizontalScroll<HTMLDivElement>();
   return (
     <div ref={scrollRef} onFocusCapture={revealFocusedHorizontalButton} data-testid='model-actions-scroller' className='flex min-w-0 max-w-full gap-2 overflow-x-auto p-1'>
+      <PublicStatusLinkButton />
+      {canManageSystemModels && <PublicStatusOrderingButton />}
       <PermissionGuard requiredScope='write_channels'>
         <>
           <DetectUnassociatedButton />
@@ -154,7 +182,7 @@ function ActionButtons() {
           <CreateButton />
         </>
       </PermissionGuard>
-      {canImport && <CatalogImportButton />}
+      {canManageSystemModels && <CatalogImportButton />}
     </div>
   );
 }

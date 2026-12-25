@@ -28,6 +28,7 @@ var apiPrefixes = []string{
 	"/gemini",
 	"/jina",
 	"/openapi",
+	"/public",
 	"/v1",
 	"/v1beta",
 }

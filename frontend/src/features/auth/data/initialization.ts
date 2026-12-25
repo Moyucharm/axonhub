@@ -22,8 +22,9 @@ export interface InitializeSystemPayload {
   message: string;
 }
 
-export function useSystemStatus() {
+export function useSystemStatus(options?: { enabled?: boolean }) {
   return useQuery({
+    enabled: options?.enabled ?? true,
     queryKey: ['systemStatus'],
     queryFn: async (): Promise<SystemStatus> => {
       return await systemApi.getStatus();

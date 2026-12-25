@@ -12,6 +12,7 @@
   "sidebar.items.channels": "渠道",
   "sidebar.items.cpa": "CPA 管理",
   "sidebar.items.models": "模型",
+  "sidebar.items.modelStatus": "模型状态页",
   "sidebar.items.promptProtectionRules": "提示保护",
   "sidebar.items.prompts": "提示词",
   "sidebar.items.dataStorages": "数据存储",

@@ -12,6 +12,7 @@
   "sidebar.items.channels": "Channels",
   "sidebar.items.cpa": "CPA Management",
   "sidebar.items.models": "Models",
+  "sidebar.items.modelStatus": "Status Page",
   "sidebar.items.promptProtectionRules": "Prompt Protection",
   "sidebar.items.prompts": "Prompts",
   "sidebar.items.dataStorages": "Data Storages",

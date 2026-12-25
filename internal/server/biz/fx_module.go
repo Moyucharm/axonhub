@@ -36,6 +36,7 @@ var Module = fx.Module("biz",
 		lc.Append(fx.Hook{OnStop: func(context.Context) error { svc.Stop(); return nil }})
 	}),
 	fx.Provide(NewChannelProbeService),
+	fx.Provide(NewModelProbeService),
 	fx.Provide(NewPromptService),
 	fx.Provide(NewPromptProtectionRuleService),
 	fx.Provide(NewQuotaService),
@@ -109,6 +110,13 @@ var Module = fx.Module("biz",
 		})
 	}),
 	fx.Invoke(func(lc fx.Lifecycle, svc *ChannelProbeService, s *scheduler.Scheduler) {
+		lc.Append(fx.Hook{
+			OnStart: func(ctx context.Context) error {
+				return svc.RegisterScheduledTasks(ctx, s)
+			},
+		})
+	}),
+	fx.Invoke(func(lc fx.Lifecycle, svc *ModelProbeService, s *scheduler.Scheduler) {
 		lc.Append(fx.Hook{
 			OnStart: func(ctx context.Context) error {
 				return svc.RegisterScheduledTasks(ctx, s)

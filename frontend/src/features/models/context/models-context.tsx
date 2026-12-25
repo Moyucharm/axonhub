@@ -14,6 +14,7 @@ type DialogType =
   | 'bulkEnable'
   | 'bulkDisable'
   | 'unassociated'
+  | 'publicStatusOrdering'
   | null;
 
 interface ModelsContextType {

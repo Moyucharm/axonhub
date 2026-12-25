@@ -25,7 +25,7 @@ import { useModelSettings, useUpdateModelSettings } from '@/features/system/data
 import { useModels } from '../context/models-context';
 import { useQueryModelChannelConnections, ModelAssociationInput, ModelChannelConnection } from '../data/models';
 import { useUpdateModel } from '../data/models';
-import { ModelAssociation, normalizeModelRoutingPolicyValue } from '../data/schema';
+import { ModelAssociation, buildModelSettings, normalizeModelRoutingPolicyValue } from '../data/schema';
 import {
   MAX_ASSOCIATION_PRIORITY,
   associationPrioritySchema,
@@ -925,12 +925,12 @@ export function ModelsAssociationDialog() {
       await updateModel.mutateAsync({
         id: currentRow!.id,
         input: {
-          settings: {
+          settings: buildModelSettings(currentRow?.settings, {
             disableDeveloperSettingsInheritance: data.disableDeveloperSettingsInheritance ?? false,
             associations,
             loadBalancerStrategy: data.loadBalancerStrategy,
             traceStickyMode: data.traceStickyMode,
-          },
+          }),
         },
       });
       handleClose();

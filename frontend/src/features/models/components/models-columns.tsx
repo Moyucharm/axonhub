@@ -1,10 +1,10 @@
 import { useCallback, useState } from 'react';
 import { format } from 'date-fns';
 import { ColumnDef, Row, Table } from '@tanstack/react-table';
-import { IconCheck, IconX, IconLink, IconChevronDown, IconChevronRight } from '@tabler/icons-react';
-import * as Icons from '@lobehub/icons';
+import { IconCheck, IconX, IconLink, IconChevronDown, IconChevronRight, IconEye, IconEyeOff } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { usePermissions } from '@/hooks/usePermissions';
+import { ModelIcon } from '@/components/model-icon';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -12,7 +12,8 @@ import { Switch } from '@/components/ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { DataTableColumnHeader } from '@/components/data-table-column-header';
 import { useModels } from '../context/models-context';
-import { Model } from '../data/schema';
+import { useUpdateModel } from '../data/models';
+import { Model, buildModelSettings } from '../data/schema';
 import { DataTableRowActions } from './data-table-row-actions';
 import { ModelsStatusDialog } from './models-status-dialog';
 import { useDeveloperLabel } from './models-table';
@@ -41,6 +42,75 @@ function StatusSwitchCell({ row }: { row: Row<Model> }) {
       <Switch checked={isEnabled} onCheckedChange={handleSwitchClick} disabled={isArchived} data-testid='model-status-switch' />
       {dialogOpen && <ModelsStatusDialog open={dialogOpen} onOpenChange={setDialogOpen} currentRow={model} />}
     </>
+  );
+}
+
+// Public status page toggle button styled to match the association rule/channel buttons.
+function PublicStatusPageCell({ row }: { row: Row<Model> }) {
+  const model = row.original;
+  const { t } = useTranslation();
+  const { hasSystemScope } = usePermissions();
+  const canWriteSystemModels = hasSystemScope('write_channels');
+  const updateModel = useUpdateModel();
+  const isArchived = model.status === 'archived';
+  const isPublic = Boolean(model.settings?.publicAvailabilityEnabled);
+
+  const handleToggle = useCallback(async () => {
+    if (isArchived || updateModel.isPending) return;
+    try {
+      await updateModel.mutateAsync({
+        id: model.id,
+        input: {
+          settings: buildModelSettings(model.settings, { publicAvailabilityEnabled: !isPublic }),
+        },
+      });
+    } catch (_error) {
+      // Error is handled by mutation
+    }
+  }, [isArchived, isPublic, model.id, model.settings, updateModel]);
+
+  if (!canWriteSystemModels) {
+    return (
+      <div className='flex justify-center'>
+        <Badge
+          variant='outline'
+          className={
+            isPublic
+              ? 'border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400'
+              : 'text-muted-foreground'
+          }
+        >
+          {isPublic ? t('models.publicAvailability.shown') : t('models.publicAvailability.hidden')}
+        </Badge>
+      </div>
+    );
+  }
+
+  return (
+    <div className='flex justify-center'>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            size='sm'
+            variant='outline'
+            className={
+              isPublic
+                ? 'h-8 gap-1.5 border-green-500/40 bg-green-500/10 px-2.5 text-green-700 hover:bg-green-500/15 hover:text-green-700 dark:text-green-400 dark:hover:text-green-400'
+                : 'text-muted-foreground h-8 gap-1.5 px-2.5'
+            }
+            onClick={() => void handleToggle()}
+            disabled={isArchived || updateModel.isPending}
+            data-testid='model-public-availability-table-toggle'
+            aria-pressed={isPublic}
+            aria-label={`${t('models.columns.publicAvailability')}: ${isPublic ? t('models.publicAvailability.shown') : t('models.publicAvailability.hidden')}`}
+          >
+            {isPublic ? <IconEye className='h-3.5 w-3.5 shrink-0' /> : <IconEyeOff className='h-3.5 w-3.5 shrink-0' />}
+            <span className='text-xs'>{isPublic ? t('models.publicAvailability.shown') : t('models.publicAvailability.hidden')}</span>
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{t('models.fields.publicAvailabilityDescription')}</TooltipContent>
+      </Tooltip>
+    </div>
   );
 }
 
@@ -131,22 +201,11 @@ export const createColumns = (t: ReturnType<typeof useTranslation>['t'], canWrit
     {
       accessorKey: 'icon',
       header: ({ column }) => <DataTableColumnHeader column={column} title={t('models.columns.icon')} />,
-      cell: ({ row }) => {
-        const model = row.original;
-        const iconName = model.icon;
-        const IconComponent = iconName && Icons[iconName as keyof typeof Icons];
-
-        return (
-          <div className='flex items-center justify-center'>
-            {IconComponent ? (
-              //@ts-ignore
-              <IconComponent className='h-5 w-5' />
-            ) : (
-              <span className='text-muted-foreground text-xs'>-</span>
-            )}
-          </div>
-        );
-      },
+      cell: ({ row }) => (
+        <div className='flex items-center justify-center'>
+          <ModelIcon icon={row.original.icon} className='h-5 w-5' fallback='dash' />
+        </div>
+      ),
       enableSorting: false,
       meta: {
         className: 'w-16',
@@ -294,6 +353,17 @@ export const createColumns = (t: ReturnType<typeof useTranslation>['t'], canWrit
       cell: StatusSwitchCell,
       enableSorting: false,
       enableHiding: false,
+    },
+    {
+      id: 'publicAvailability',
+      header: ({ column }) => (
+        <DataTableColumnHeader column={column} title={t('models.columns.publicAvailability')} className='justify-center' />
+      ),
+      cell: PublicStatusPageCell,
+      meta: {
+        className: 'w-28 min-w-28 text-center whitespace-nowrap',
+      },
+      enableSorting: false,
     },
     {
       id: 'associationRules',

@@ -810,6 +810,7 @@ var pluginMutationFieldSnapshot = []string{
 	"updatePromptProtectionRuleStatus",
 	"updatePromptStatus",
 	"updateProviderQuotaCollectionSettings",
+	"updatePublicStatusModelOrder",
 	"updateQuotaRoutingSettings",
 	"updateRetryPolicy",
 	"updateRole",
@@ -851,6 +852,7 @@ func TestPluginSelfHostedOperationsRequireTheirGrantedScopes(t *testing.T) {
 		"resetCPACredentialCooldown(credentialID: 1) { applied }",
 		"resetCPACodexCredential(credentialID: 1, creditID: \"card\")",
 		"resetCPAClaudeCredential(credentialID: 1, grantID: \"grant\") { uncertain }",
+		"updatePublicStatusModelOrder(modelIDs: [\"gpt-5\"])",
 	} {
 		_, payload, raw := fx.postPlugin(fx.writerToken, pluginPagesID, "mutation { "+field+" }")
 		require.Contains(t, graphqlErrorMessage(t, payload), "permission denied", raw)

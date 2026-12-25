@@ -14,7 +14,8 @@ import React from 'react';
 import { useLocation, useNavigate, useRouter } from '@tanstack/react-router';
 import { IconArrowRightDashed, IconChevronRight, IconDeviceLaptop, IconMoon, IconSun } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
-import { isAuthExchangePath } from '@/lib/auth-redirect';
+import { appPath } from '@/lib/app-path';
+import { isAuthExchangePath, isPublicStatusPath } from '@/lib/auth-redirect';
 import { useSearch } from '@/context/search-context';
 import { useTheme } from '@/context/theme-context';
 import {
@@ -79,6 +80,10 @@ function CommandMenuContent({
                       value={`${navItem.title} ${navItem.matchPath || navItem.url}`}
                       onSelect={() => {
                         runCommand(() => {
+                          if (navItem.openInNewTab) {
+                            window.open(appPath(String(navItem.url)), '_blank', 'noopener,noreferrer');
+                            return;
+                          }
                           if (navItem.params) {
                             void navigate({ to: navItem.url, params: navItem.params } as never);
                             return;
@@ -99,7 +104,13 @@ function CommandMenuContent({
                     key={`${navItem.title}-${subItem.url}-${i}`}
                     value={`${navItem.title}-${subItem.url}`}
                     onSelect={() => {
-                      runCommand(() => navigate({ to: subItem.url }));
+                      runCommand(() => {
+                        if (subItem.openInNewTab) {
+                          window.open(appPath(String(subItem.url)), '_blank', 'noopener,noreferrer');
+                          return;
+                        }
+                        void navigate({ to: subItem.url });
+                      });
                     }}
                   >
                     <div className='mr-2 flex h-4 w-4 items-center justify-center'>
@@ -145,6 +156,7 @@ export function CommandMenu() {
   // from /admin/graphql, and a 401 there would leave the OIDC callback
   // before /oauth/oidc/exchange runs.
   if (
+    isPublicStatusPath(currentPath) ||
     currentPath.startsWith('/sign-in') ||
     currentPath.startsWith('/sign-up') ||
     currentPath.startsWith('/initialization') ||

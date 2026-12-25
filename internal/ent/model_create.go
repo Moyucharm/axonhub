@@ -12,6 +12,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/looplj/axonhub/internal/ent/model"
+	"github.com/looplj/axonhub/internal/ent/modelprobe"
 	"github.com/looplj/axonhub/internal/objects"
 )
 
@@ -147,6 +148,21 @@ func (_c *ModelCreate) SetNillableRemark(v *string) *ModelCreate {
 		_c.SetRemark(*v)
 	}
 	return _c
+}
+
+// AddModelProbeIDs adds the "model_probes" edge to the ModelProbe entity by IDs.
+func (_c *ModelCreate) AddModelProbeIDs(ids ...int) *ModelCreate {
+	_c.mutation.AddModelProbeIDs(ids...)
+	return _c
+}
+
+// AddModelProbes adds the "model_probes" edges to the ModelProbe entity.
+func (_c *ModelCreate) AddModelProbes(v ...*ModelProbe) *ModelCreate {
+	ids := make([]int, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddModelProbeIDs(ids...)
 }
 
 // Mutation returns the ModelMutation object of the builder.
@@ -335,6 +351,22 @@ func (_c *ModelCreate) createSpec() (*Model, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Remark(); ok {
 		_spec.SetField(model.FieldRemark, field.TypeString, value)
 		_node.Remark = &value
+	}
+	if nodes := _c.mutation.ModelProbesIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   model.ModelProbesTable,
+			Columns: []string{model.ModelProbesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(modelprobe.FieldID, field.TypeInt),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
 	}
 	return _node, _spec
 }

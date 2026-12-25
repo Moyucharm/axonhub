@@ -8,6 +8,7 @@
 // 注意事项:
 //   未携带凭证的 401 不是过期会话，不能跳转 /sign-in。
 //   路径以 /oauth/ 开头时，401 必须留在当前页。离开页面会取消 /oauth/oidc/exchange。
+//   公开状态页 /status 不依赖登录会话，即使浏览器残留过期凭证也不应跳转到 /sign-in。
 //   登录回跳使用浏览器路径，必须位于当前部署路径内。
 import { appRoutePath } from './app-path.ts';
 
@@ -17,10 +18,15 @@ export function isAuthExchangePath(pathname: string): boolean {
   return pathname.startsWith('/oauth/');
 }
 
-// Only a request that presented a credential, on a page that is not itself
-// finishing login, should abandon the session and open the sign-in page.
+export function isPublicStatusPath(pathname: string): boolean {
+  return pathname === '/status' || pathname.startsWith('/status/');
+}
+
+// Only a request that presented a credential, on a page that requires an
+// authenticated session, should abandon the session and open the sign-in page.
 export function shouldRedirectUnauthorizedToSignIn(token: string, pathname: string): boolean {
-  return token.length > 0 && !isAuthExchangePath(appRoutePath(pathname) ?? '');
+  const routePath = appRoutePath(pathname) ?? '';
+  return token.length > 0 && !isAuthExchangePath(routePath) && !isPublicStatusPath(routePath);
 }
 
 // Resolve browser URL normalization before allowing a local return destination.

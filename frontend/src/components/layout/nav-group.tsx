@@ -1,6 +1,8 @@
 import { ReactNode } from 'react';
 import { Link, useLocation } from '@tanstack/react-router';
+import { IconExternalLink } from '@tabler/icons-react';
 import { ChevronRight } from 'lucide-react';
+import { appPath } from '@/lib/app-path';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
   SidebarGroup,
@@ -68,6 +70,25 @@ const NavBadge = ({ children }: { children: ReactNode }) => <Badge className='ro
 const SidebarMenuLink = ({ item, href }: { item: NavLink; href: string }) => {
   const { setOpenMobile } = useSidebar();
 
+  if (item.openInNewTab) {
+    return (
+      <SidebarMenuItem>
+        <SidebarMenuButton asChild isActive={false} tooltip={item.title} className='h-8 rounded-lg transition-all'>
+          <a
+            href={appPath(String(item.url))}
+            target='_blank'
+            rel='noopener noreferrer'
+            onClick={() => setOpenMobile(false)}
+          >
+            {item.icon && <item.icon className='text-xl' />}
+            <span className='min-w-0 truncate'>{item.title}</span>
+            <IconExternalLink className='text-muted-foreground/70 ml-auto h-3.5 w-3.5 shrink-0 group-data-[collapsible=icon]:hidden' />
+          </a>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    );
+  }
+
   return (
     <SidebarMenuItem>
       <SidebarMenuButton asChild isActive={checkIsActive(href, item)} tooltip={item.title} className='h-8 rounded-lg transition-all'>
@@ -105,12 +126,25 @@ const SidebarMenuCollapsible = ({ item, href }: { item: NavCollapsible; href: st
           <SidebarMenuSub>
             {visibleSubItems.map((subItem) => (
               <SidebarMenuSubItem key={subItem.title}>
-                <SidebarMenuSubButton asChild isActive={checkIsActive(href, subItem)}>
-                  <Link {...navLinkProps(subItem)} onClick={() => setOpenMobile(false)}>
-                    {subItem.icon && <subItem.icon />}
-                    <span>{subItem.title}</span>
-                    {subItem.badge && <NavBadge>{subItem.badge}</NavBadge>}
-                  </Link>
+                <SidebarMenuSubButton asChild isActive={!subItem.openInNewTab && checkIsActive(href, subItem)}>
+                  {subItem.openInNewTab ? (
+                    <a
+                      href={appPath(String(subItem.url))}
+                      target='_blank'
+                      rel='noopener noreferrer'
+                      onClick={() => setOpenMobile(false)}
+                    >
+                      {subItem.icon && <subItem.icon />}
+                      <span>{subItem.title}</span>
+                      {subItem.badge && <NavBadge>{subItem.badge}</NavBadge>}
+                    </a>
+                  ) : (
+                    <Link {...navLinkProps(subItem)} onClick={() => setOpenMobile(false)}>
+                      {subItem.icon && <subItem.icon />}
+                      <span>{subItem.title}</span>
+                      {subItem.badge && <NavBadge>{subItem.badge}</NavBadge>}
+                    </Link>
+                  )}
                 </SidebarMenuSubButton>
               </SidebarMenuSubItem>
             ))}
@@ -143,11 +177,19 @@ const SidebarMenuCollapsedDropdown = ({ item, href }: { item: NavCollapsible; hr
           <DropdownMenuSeparator />
           {visibleSubItems.map((sub) => (
             <DropdownMenuItem key={`${sub.title}-${sub.url}`} asChild>
-              <Link {...navLinkProps(sub)} className={`${checkIsActive(href, sub) ? 'bg-secondary' : ''}`}>
-                {sub.icon && <sub.icon />}
-                <span className='max-w-52 text-wrap'>{sub.title}</span>
-                {sub.badge && <span className='ml-auto text-xs'>{sub.badge}</span>}
-              </Link>
+              {sub.openInNewTab ? (
+                <a href={appPath(String(sub.url))} target='_blank' rel='noopener noreferrer'>
+                  {sub.icon && <sub.icon />}
+                  <span className='max-w-52 text-wrap'>{sub.title}</span>
+                  {sub.badge && <span className='ml-auto text-xs'>{sub.badge}</span>}
+                </a>
+              ) : (
+                <Link {...navLinkProps(sub)} className={`${checkIsActive(href, sub) ? 'bg-secondary' : ''}`}>
+                  {sub.icon && <sub.icon />}
+                  <span className='max-w-52 text-wrap'>{sub.title}</span>
+                  {sub.badge && <span className='ml-auto text-xs'>{sub.badge}</span>}
+                </Link>
+              )}
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>

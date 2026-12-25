@@ -13,6 +13,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/channelprobe"
 	"github.com/looplj/axonhub/internal/ent/datastorage"
+	"github.com/looplj/axonhub/internal/ent/modelprobe"
 	"github.com/looplj/axonhub/internal/ent/request"
 	"github.com/looplj/axonhub/internal/ent/requestexecution"
 	"github.com/looplj/axonhub/internal/ent/schema/schematype"
@@ -229,6 +230,15 @@ func (w *Worker) runCleanup(ctx context.Context, manual bool, manualDays map[str
 			log.Cause(err))
 	} else {
 		log.Info(ctx, "Successfully cleaned up channel probes",
+			log.Int("cleanup_days", 3))
+	}
+
+	err = w.cleanupModelProbes(ctx, 3)
+	if err != nil {
+		log.Error(ctx, "Failed to cleanup model probes",
+			log.Cause(err))
+	} else {
+		log.Info(ctx, "Successfully cleaned up model probes",
 			log.Int("cleanup_days", 3))
 	}
 
@@ -654,6 +664,42 @@ func (w *Worker) cleanupChannelProbes(ctx context.Context, cleanupDays int, manu
 	}
 
 	log.Debug(ctx, "Cleaned up channel probes",
+		log.Int("deleted_count", result),
+		log.Time("cutoff_time", cutoffTime))
+
+	return nil
+}
+
+// cleanupModelProbes deletes model probes older than the specified number of days.
+func (w *Worker) cleanupModelProbes(ctx context.Context, cleanupDays int) error {
+	if cleanupDays <= 0 {
+		log.Debug(ctx, "No cleanup needed for model probes")
+		return nil
+	}
+
+	cutoffTime := time.Now().AddDate(0, 0, -cleanupDays)
+	batchSize := w.getBatchSize()
+
+	result, err := w.deleteInBatches(ctx, func() (int, error) {
+		ids, err := w.Ent.ModelProbe.Query().
+			Where(modelprobe.TimestampLT(cutoffTime.Unix())).
+			Order(ent.Asc(modelprobe.FieldID)).
+			Limit(batchSize).
+			IDs(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("failed to query old model probes: %w", err)
+		}
+		if len(ids) == 0 {
+			return 0, nil
+		}
+
+		return w.Ent.ModelProbe.Delete().Where(modelprobe.IDIn(ids...)).Exec(ctx)
+	})
+	if err != nil {
+		return fmt.Errorf("failed to delete old model probes: %w", err)
+	}
+
+	log.Debug(ctx, "Cleaned up model probes",
 		log.Int("deleted_count", result),
 		log.Time("cutoff_time", cutoffTime))
 

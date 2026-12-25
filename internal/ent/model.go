@@ -44,8 +44,31 @@ type Model struct {
 	// Status holds the value of the "status" field.
 	Status model.Status `json:"status,omitempty"`
 	// User-defined remark or note for the Model
-	Remark       *string `json:"remark,omitempty"`
+	Remark *string `json:"remark,omitempty"`
+	// Edges holds the relations/edges for other nodes in the graph.
+	// The values are being populated by the ModelQuery when eager-loading is set.
+	Edges        ModelEdges `json:"edges"`
 	selectValues sql.SelectValues
+}
+
+// ModelEdges holds the relations/edges for other nodes in the graph.
+type ModelEdges struct {
+	// ModelProbes holds the value of the model_probes edge.
+	ModelProbes []*ModelProbe `json:"model_probes,omitempty"`
+	// loadedTypes holds the information for reporting if a
+	// type was loaded (or requested) in eager-loading or not.
+	loadedTypes [1]bool
+
+	namedModelProbes map[string][]*ModelProbe
+}
+
+// ModelProbesOrErr returns the ModelProbes value or an error if the edge
+// was not loaded in eager-loading.
+func (e ModelEdges) ModelProbesOrErr() ([]*ModelProbe, error) {
+	if e.loadedTypes[0] {
+		return e.ModelProbes, nil
+	}
+	return nil, &NotLoadedError{edge: "model_probes"}
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -178,6 +201,11 @@ func (_m *Model) Value(name string) (ent.Value, error) {
 	return _m.selectValues.Get(name)
 }
 
+// QueryModelProbes queries the "model_probes" edge of the Model entity.
+func (_m *Model) QueryModelProbes() *ModelProbeQuery {
+	return NewModelClient(_m.config).QueryModelProbes(_m)
+}
+
 // Update returns a builder for updating this Model.
 // Note that you need to call Model.Unwrap() before calling this method if this Model
 // was returned from a transaction, and the transaction was committed or rolled back.
@@ -243,6 +271,30 @@ func (_m *Model) String() string {
 	}
 	builder.WriteByte(')')
 	return builder.String()
+}
+
+// NamedModelProbes returns the ModelProbes named value or an error if the edge was not
+// loaded in eager-loading with this name.
+func (_m *Model) NamedModelProbes(name string) ([]*ModelProbe, error) {
+	if _m.Edges.namedModelProbes == nil {
+		return nil, &NotLoadedError{edge: name}
+	}
+	nodes, ok := _m.Edges.namedModelProbes[name]
+	if !ok {
+		return nil, &NotLoadedError{edge: name}
+	}
+	return nodes, nil
+}
+
+func (_m *Model) appendNamedModelProbes(name string, edges ...*ModelProbe) {
+	if _m.Edges.namedModelProbes == nil {
+		_m.Edges.namedModelProbes = make(map[string][]*ModelProbe)
+	}
+	if len(edges) == 0 {
+		_m.Edges.namedModelProbes[name] = []*ModelProbe{}
+	} else {
+		_m.Edges.namedModelProbes[name] = append(_m.Edges.namedModelProbes[name], edges...)
+	}
 }
 
 // Models is a parsable slice of Model.

@@ -611,6 +611,42 @@ var (
 			},
 		},
 	}
+	// ModelProbesColumns holds the columns for the "model_probes" table.
+	ModelProbesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "total_request_count", Type: field.TypeInt},
+		{Name: "success_request_count", Type: field.TypeInt},
+		{Name: "avg_tokens_per_second", Type: field.TypeFloat64, Nullable: true},
+		{Name: "avg_time_to_first_token_ms", Type: field.TypeFloat64, Nullable: true},
+		{Name: "timestamp", Type: field.TypeInt64},
+		{Name: "model_id", Type: field.TypeInt},
+	}
+	// ModelProbesTable holds the schema information for the "model_probes" table.
+	ModelProbesTable = &schema.Table{
+		Name:       "model_probes",
+		Columns:    ModelProbesColumns,
+		PrimaryKey: []*schema.Column{ModelProbesColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "model_probes_models_model_probes",
+				Columns:    []*schema.Column{ModelProbesColumns[6]},
+				RefColumns: []*schema.Column{ModelsColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+		},
+		Indexes: []*schema.Index{
+			{
+				Name:    "model_probes_by_model_id_timestamp",
+				Unique:  true,
+				Columns: []*schema.Column{ModelProbesColumns[6], ModelProbesColumns[5]},
+			},
+			{
+				Name:    "model_probes_by_timestamp",
+				Unique:  false,
+				Columns: []*schema.Column{ModelProbesColumns[5]},
+			},
+		},
+	}
 	// OidcIdentitiesColumns holds the columns for the "oidc_identities" table.
 	OidcIdentitiesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -1557,6 +1593,7 @@ var (
 		DataStoragesTable,
 		InvitationsTable,
 		ModelsTable,
+		ModelProbesTable,
 		OidcIdentitiesTable,
 		PluginsTable,
 		PluginSchedulesTable,
@@ -1593,6 +1630,7 @@ func init() {
 	ChannelOverrideTemplatesTable.ForeignKeys[0].RefTable = UsersTable
 	ChannelProbesTable.ForeignKeys[0].RefTable = ChannelsTable
 	InvitationsTable.ForeignKeys[0].RefTable = ProjectsTable
+	ModelProbesTable.ForeignKeys[0].RefTable = ModelsTable
 	OidcIdentitiesTable.ForeignKeys[0].RefTable = UsersTable
 	PromptsTable.ForeignKeys[0].RefTable = ProjectsTable
 	ProviderQuotaStatusTable.ForeignKeys[0].RefTable = ChannelsTable

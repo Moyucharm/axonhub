@@ -29,6 +29,7 @@ import (
 	"github.com/looplj/axonhub/internal/ent/datastorage"
 	"github.com/looplj/axonhub/internal/ent/invitation"
 	"github.com/looplj/axonhub/internal/ent/model"
+	"github.com/looplj/axonhub/internal/ent/modelprobe"
 	"github.com/looplj/axonhub/internal/ent/oidcidentity"
 	"github.com/looplj/axonhub/internal/ent/plugin"
 	"github.com/looplj/axonhub/internal/ent/pluginschedule"
@@ -87,6 +88,8 @@ type Client struct {
 	Invitation *InvitationClient
 	// Model is the client for interacting with the Model builders.
 	Model *ModelClient
+	// ModelProbe is the client for interacting with the ModelProbe builders.
+	ModelProbe *ModelProbeClient
 	// OIDCIdentity is the client for interacting with the OIDCIdentity builders.
 	OIDCIdentity *OIDCIdentityClient
 	// Plugin is the client for interacting with the Plugin builders.
@@ -160,6 +163,7 @@ func (c *Client) init() {
 	c.DataStorage = NewDataStorageClient(c.config)
 	c.Invitation = NewInvitationClient(c.config)
 	c.Model = NewModelClient(c.config)
+	c.ModelProbe = NewModelProbeClient(c.config)
 	c.OIDCIdentity = NewOIDCIdentityClient(c.config)
 	c.Plugin = NewPluginClient(c.config)
 	c.PluginSchedule = NewPluginScheduleClient(c.config)
@@ -289,6 +293,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		DataStorage:              NewDataStorageClient(cfg),
 		Invitation:               NewInvitationClient(cfg),
 		Model:                    NewModelClient(cfg),
+		ModelProbe:               NewModelProbeClient(cfg),
 		OIDCIdentity:             NewOIDCIdentityClient(cfg),
 		Plugin:                   NewPluginClient(cfg),
 		PluginSchedule:           NewPluginScheduleClient(cfg),
@@ -345,6 +350,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		DataStorage:              NewDataStorageClient(cfg),
 		Invitation:               NewInvitationClient(cfg),
 		Model:                    NewModelClient(cfg),
+		ModelProbe:               NewModelProbeClient(cfg),
 		OIDCIdentity:             NewOIDCIdentityClient(cfg),
 		Plugin:                   NewPluginClient(cfg),
 		PluginSchedule:           NewPluginScheduleClient(cfg),
@@ -400,8 +406,8 @@ func (c *Client) Use(hooks ...Hook) {
 		c.APIKey, c.APIKeyProfileTemplate, c.CPACredential, c.CPAInstance,
 		c.CPAResetAttempt, c.Channel, c.ChannelModelPrice, c.ChannelModelPriceVersion,
 		c.ChannelOverrideTemplate, c.ChannelProbe, c.CpaUsageEvent, c.DataStorage,
-		c.Invitation, c.Model, c.OIDCIdentity, c.Plugin, c.PluginSchedule,
-		c.PluginScheduleRun, c.PluginStorage, c.PluginTableOperation,
+		c.Invitation, c.Model, c.ModelProbe, c.OIDCIdentity, c.Plugin,
+		c.PluginSchedule, c.PluginScheduleRun, c.PluginStorage, c.PluginTableOperation,
 		c.PluginTableStorage, c.Project, c.Prompt, c.PromptProtectionRule,
 		c.ProviderQuotaStatus, c.Request, c.RequestBodyChunk, c.RequestBodyChunkRef,
 		c.RequestExecution, c.Role, c.System, c.Thread, c.Trace, c.UsageLog, c.User,
@@ -418,8 +424,8 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.APIKey, c.APIKeyProfileTemplate, c.CPACredential, c.CPAInstance,
 		c.CPAResetAttempt, c.Channel, c.ChannelModelPrice, c.ChannelModelPriceVersion,
 		c.ChannelOverrideTemplate, c.ChannelProbe, c.CpaUsageEvent, c.DataStorage,
-		c.Invitation, c.Model, c.OIDCIdentity, c.Plugin, c.PluginSchedule,
-		c.PluginScheduleRun, c.PluginStorage, c.PluginTableOperation,
+		c.Invitation, c.Model, c.ModelProbe, c.OIDCIdentity, c.Plugin,
+		c.PluginSchedule, c.PluginScheduleRun, c.PluginStorage, c.PluginTableOperation,
 		c.PluginTableStorage, c.Project, c.Prompt, c.PromptProtectionRule,
 		c.ProviderQuotaStatus, c.Request, c.RequestBodyChunk, c.RequestBodyChunkRef,
 		c.RequestExecution, c.Role, c.System, c.Thread, c.Trace, c.UsageLog, c.User,
@@ -460,6 +466,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.Invitation.mutate(ctx, m)
 	case *ModelMutation:
 		return c.Model.mutate(ctx, m)
+	case *ModelProbeMutation:
+		return c.ModelProbe.mutate(ctx, m)
 	case *OIDCIdentityMutation:
 		return c.OIDCIdentity.mutate(ctx, m)
 	case *PluginMutation:
@@ -2687,6 +2695,22 @@ func (c *ModelClient) GetX(ctx context.Context, id int) *Model {
 	return obj
 }
 
+// QueryModelProbes queries the model_probes edge of a Model.
+func (c *ModelClient) QueryModelProbes(_m *Model) *ModelProbeQuery {
+	query := (&ModelProbeClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(model.Table, model.FieldID, id),
+			sqlgraph.To(modelprobe.Table, modelprobe.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, model.ModelProbesTable, model.ModelProbesColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // Hooks returns the client hooks.
 func (c *ModelClient) Hooks() []Hook {
 	hooks := c.hooks.Model
@@ -2711,6 +2735,156 @@ func (c *ModelClient) mutate(ctx context.Context, m *ModelMutation) (Value, erro
 		return (&ModelDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown Model mutation op: %q", m.Op())
+	}
+}
+
+// ModelProbeClient is a client for the ModelProbe schema.
+type ModelProbeClient struct {
+	config
+}
+
+// NewModelProbeClient returns a client for the ModelProbe from the given config.
+func NewModelProbeClient(c config) *ModelProbeClient {
+	return &ModelProbeClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `modelprobe.Hooks(f(g(h())))`.
+func (c *ModelProbeClient) Use(hooks ...Hook) {
+	c.hooks.ModelProbe = append(c.hooks.ModelProbe, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `modelprobe.Intercept(f(g(h())))`.
+func (c *ModelProbeClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ModelProbe = append(c.inters.ModelProbe, interceptors...)
+}
+
+// Create returns a builder for creating a ModelProbe entity.
+func (c *ModelProbeClient) Create() *ModelProbeCreate {
+	mutation := newModelProbeMutation(c.config, OpCreate)
+	return &ModelProbeCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ModelProbe entities.
+func (c *ModelProbeClient) CreateBulk(builders ...*ModelProbeCreate) *ModelProbeCreateBulk {
+	return &ModelProbeCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ModelProbeClient) MapCreateBulk(slice any, setFunc func(*ModelProbeCreate, int)) *ModelProbeCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ModelProbeCreateBulk{err: fmt.Errorf("calling to ModelProbeClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ModelProbeCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ModelProbeCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ModelProbe.
+func (c *ModelProbeClient) Update() *ModelProbeUpdate {
+	mutation := newModelProbeMutation(c.config, OpUpdate)
+	return &ModelProbeUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ModelProbeClient) UpdateOne(_m *ModelProbe) *ModelProbeUpdateOne {
+	mutation := newModelProbeMutation(c.config, OpUpdateOne, withModelProbe(_m))
+	return &ModelProbeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ModelProbeClient) UpdateOneID(id int) *ModelProbeUpdateOne {
+	mutation := newModelProbeMutation(c.config, OpUpdateOne, withModelProbeID(id))
+	return &ModelProbeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ModelProbe.
+func (c *ModelProbeClient) Delete() *ModelProbeDelete {
+	mutation := newModelProbeMutation(c.config, OpDelete)
+	return &ModelProbeDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ModelProbeClient) DeleteOne(_m *ModelProbe) *ModelProbeDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ModelProbeClient) DeleteOneID(id int) *ModelProbeDeleteOne {
+	builder := c.Delete().Where(modelprobe.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ModelProbeDeleteOne{builder}
+}
+
+// Query returns a query builder for ModelProbe.
+func (c *ModelProbeClient) Query() *ModelProbeQuery {
+	return &ModelProbeQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeModelProbe},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ModelProbe entity by its id.
+func (c *ModelProbeClient) Get(ctx context.Context, id int) (*ModelProbe, error) {
+	return c.Query().Where(modelprobe.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ModelProbeClient) GetX(ctx context.Context, id int) *ModelProbe {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryModel queries the model edge of a ModelProbe.
+func (c *ModelProbeClient) QueryModel(_m *ModelProbe) *ModelQuery {
+	query := (&ModelClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(modelprobe.Table, modelprobe.FieldID, id),
+			sqlgraph.To(model.Table, model.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, modelprobe.ModelTable, modelprobe.ModelColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *ModelProbeClient) Hooks() []Hook {
+	hooks := c.hooks.ModelProbe
+	return append(hooks[:len(hooks):len(hooks)], modelprobe.Hooks[:]...)
+}
+
+// Interceptors returns the client interceptors.
+func (c *ModelProbeClient) Interceptors() []Interceptor {
+	return c.inters.ModelProbe
+}
+
+func (c *ModelProbeClient) mutate(ctx context.Context, m *ModelProbeMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ModelProbeCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ModelProbeUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ModelProbeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ModelProbeDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ModelProbe mutation op: %q", m.Op())
 	}
 }
 
@@ -6642,19 +6816,21 @@ type (
 	hooks struct {
 		APIKey, APIKeyProfileTemplate, CPACredential, CPAInstance, CPAResetAttempt,
 		Channel, ChannelModelPrice, ChannelModelPriceVersion, ChannelOverrideTemplate,
-		ChannelProbe, CpaUsageEvent, DataStorage, Invitation, Model, OIDCIdentity,
-		Plugin, PluginSchedule, PluginScheduleRun, PluginStorage, PluginTableOperation,
-		PluginTableStorage, Project, Prompt, PromptProtectionRule, ProviderQuotaStatus,
-		Request, RequestBodyChunk, RequestBodyChunkRef, RequestExecution, Role, System,
-		Thread, Trace, UsageLog, User, UserProject, UserRole []ent.Hook
+		ChannelProbe, CpaUsageEvent, DataStorage, Invitation, Model, ModelProbe,
+		OIDCIdentity, Plugin, PluginSchedule, PluginScheduleRun, PluginStorage,
+		PluginTableOperation, PluginTableStorage, Project, Prompt,
+		PromptProtectionRule, ProviderQuotaStatus, Request, RequestBodyChunk,
+		RequestBodyChunkRef, RequestExecution, Role, System, Thread, Trace, UsageLog,
+		User, UserProject, UserRole []ent.Hook
 	}
 	inters struct {
 		APIKey, APIKeyProfileTemplate, CPACredential, CPAInstance, CPAResetAttempt,
 		Channel, ChannelModelPrice, ChannelModelPriceVersion, ChannelOverrideTemplate,
-		ChannelProbe, CpaUsageEvent, DataStorage, Invitation, Model, OIDCIdentity,
-		Plugin, PluginSchedule, PluginScheduleRun, PluginStorage, PluginTableOperation,
-		PluginTableStorage, Project, Prompt, PromptProtectionRule, ProviderQuotaStatus,
-		Request, RequestBodyChunk, RequestBodyChunkRef, RequestExecution, Role, System,
-		Thread, Trace, UsageLog, User, UserProject, UserRole []ent.Interceptor
+		ChannelProbe, CpaUsageEvent, DataStorage, Invitation, Model, ModelProbe,
+		OIDCIdentity, Plugin, PluginSchedule, PluginScheduleRun, PluginStorage,
+		PluginTableOperation, PluginTableStorage, Project, Prompt,
+		PromptProtectionRule, ProviderQuotaStatus, Request, RequestBodyChunk,
+		RequestBodyChunkRef, RequestExecution, Role, System, Thread, Trace, UsageLog,
+		User, UserProject, UserRole []ent.Interceptor
 	}
 )

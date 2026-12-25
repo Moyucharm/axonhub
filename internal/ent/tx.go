@@ -40,6 +40,8 @@ type Tx struct {
 	Invitation *InvitationClient
 	// Model is the client for interacting with the Model builders.
 	Model *ModelClient
+	// ModelProbe is the client for interacting with the ModelProbe builders.
+	ModelProbe *ModelProbeClient
 	// OIDCIdentity is the client for interacting with the OIDCIdentity builders.
 	OIDCIdentity *OIDCIdentityClient
 	// Plugin is the client for interacting with the Plugin builders.
@@ -231,6 +233,7 @@ func (tx *Tx) init() {
 	tx.DataStorage = NewDataStorageClient(tx.config)
 	tx.Invitation = NewInvitationClient(tx.config)
 	tx.Model = NewModelClient(tx.config)
+	tx.ModelProbe = NewModelProbeClient(tx.config)
 	tx.OIDCIdentity = NewOIDCIdentityClient(tx.config)
 	tx.Plugin = NewPluginClient(tx.config)
 	tx.PluginSchedule = NewPluginScheduleClient(tx.config)

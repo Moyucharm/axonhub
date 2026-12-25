@@ -1,5 +1,6 @@
 import { getTokenFromStorage, useAuthStore } from '@/stores/authStore';
 import { appPath } from '@/lib/app-path';
+import { decodeJwtClaims, readNumericJwtClaim } from '@/lib/jwt';
 
 const SESSION_RENEWAL_SECONDS = 7 * 24 * 60 * 60;
 
@@ -17,25 +18,6 @@ if (typeof window !== 'undefined') {
     );
   }
 }
-
-const decodeClaims = (token: string): Record<string, unknown> | null => {
-  const payload = token.split('.')[1];
-  if (!payload) return null;
-
-  try {
-    const normalized = payload.replace(/-/g, '+').replace(/_/g, '/');
-    const decoded = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '='));
-    const claims: unknown = JSON.parse(decoded);
-    return typeof claims === 'object' && claims !== null ? (claims as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-};
-
-const readNumberClaim = (claims: Record<string, unknown>, name: string): number | null => {
-  const value = claims[name];
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-};
 
 const refreshAccessToken = async (token: string): Promise<string | null> => {
   const controller = new AbortController();
@@ -68,9 +50,9 @@ export const ensureFreshAccessToken = async (): Promise<string> => {
   if (!token) return '';
   if (!lastInteraction || Date.now() - lastInteraction >= 5 * 60 * 1000) return token;
 
-  const claims = decodeClaims(token);
-  const expiresAt = claims ? readNumberClaim(claims, 'exp') : null;
-  const authTime = claims ? readNumberClaim(claims, 'auth_time') : null;
+  const claims = decodeJwtClaims(token);
+  const expiresAt = claims ? readNumericJwtClaim(claims, 'exp') : null;
+  const authTime = claims ? readNumericJwtClaim(claims, 'auth_time') : null;
   const now = Math.floor(Date.now() / 1000);
   if (expiresAt === null || authTime === null || expiresAt <= now || expiresAt - now >= SESSION_RENEWAL_SECONDS) return token;
 
