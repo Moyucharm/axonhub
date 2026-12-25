@@ -1,8 +1,8 @@
-// 职责: 按 AxonHub 渠道健康列（ChannelHealthCell）风格渲染模型时间片纤细竖条与悬浮提示。
+// 职责: 按 AxonHub 渠道健康列（ChannelHealthCell）风格渲染模型时间片纤细竖条与区间悬浮提示。
 // 关联文件:
 //   frontend/src/features/channels/components/channel-health-cell.tsx
 //   frontend/src/features/public-status/data/summary.ts
-//   frontend/src/features/public-status/index.tsx
+//   frontend/src/features/public-status/components/model-status-row.tsx
 //   frontend/src/locales/en/publicStatus.json
 //   frontend/src/locales/zh-CN/publicStatus.json
 // 遵循的 Rules:
@@ -10,18 +10,18 @@
 //   .agents/rules/frontend-i18n.md
 
 import { memo } from 'react';
-import { format } from 'date-fns';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { formatDuration } from '@/utils/format-duration';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { classifyProbePoint, type ModelProbePoint } from '../data/summary';
+import { classifyProbePoint, formatProbeBucketRange, type ModelProbePoint } from '../data/summary';
 
 interface ModelAvailabilityBarProps {
   points: ModelProbePoint[];
+  intervalMinutes?: number;
 }
 
-export const ModelAvailabilityBar = memo(({ points }: ModelAvailabilityBarProps) => {
+export const ModelAvailabilityBar = memo(({ points, intervalMinutes }: ModelAvailabilityBarProps) => {
   const { t } = useTranslation();
 
   if (!points || points.length === 0) {
@@ -34,7 +34,7 @@ export const ModelAvailabilityBar = memo(({ points }: ModelAvailabilityBarProps)
         const health = classifyProbePoint(point);
         const hasRequests = point.totalRequestCount > 0;
         const ratePercent = hasRequests ? ((point.successRequestCount / point.totalRequestCount) * 100).toFixed(1) : null;
-        const probeTime = format(new Date(point.timestamp * 1000), 'MM-dd HH:mm');
+        const probeRange = formatProbeBucketRange(point.timestamp, intervalMinutes);
 
         return (
           <Tooltip key={`${point.timestamp}-${index}`}>
@@ -52,7 +52,7 @@ export const ModelAvailabilityBar = memo(({ points }: ModelAvailabilityBarProps)
             <TooltipContent>
               <div className='space-y-1 text-xs'>
                 <div>
-                  {t('publicStatus.tooltip.time')}: {probeTime}
+                  {t('publicStatus.tooltip.time')}: {probeRange}
                 </div>
                 <div>
                   {t('publicStatus.tooltip.successRate')}:{' '}

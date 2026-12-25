@@ -810,6 +810,7 @@ var pluginMutationFieldSnapshot = []string{
 	"updatePromptProtectionRuleStatus",
 	"updatePromptStatus",
 	"updateProviderQuotaCollectionSettings",
+	"updatePublicStatusDefaultRange",
 	"updatePublicStatusModelOrder",
 	"updateQuotaRoutingSettings",
 	"updateRetryPolicy",
@@ -852,6 +853,7 @@ func TestPluginSelfHostedOperationsRequireTheirGrantedScopes(t *testing.T) {
 		"resetCPACredentialCooldown(credentialID: 1) { applied }",
 		"resetCPACodexCredential(credentialID: 1, creditID: \"card\")",
 		"resetCPAClaudeCredential(credentialID: 1, grantID: \"grant\") { uncertain }",
+		"updatePublicStatusDefaultRange(range: SIX_HOURS)",
 		"updatePublicStatusModelOrder(modelIDs: [\"gpt-5\"])",
 	} {
 		_, payload, raw := fx.postPlugin(fx.writerToken, pluginPagesID, "mutation { "+field+" }")

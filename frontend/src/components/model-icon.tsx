@@ -2,7 +2,7 @@
 // 关联文件:
 //   frontend/src/features/models/components/models-columns.tsx
 //   frontend/src/features/public-status/components/model-status-row.tsx
-//   frontend/src/features/public-status/components/public-status-ordering-dialog.tsx
+//   frontend/src/features/public-status/components/public-status-settings-dialog.tsx
 // 遵循的 Rules:
 //   .agents/rules/frontend-general.md
 //   .agents/rules/frontend-ui.md

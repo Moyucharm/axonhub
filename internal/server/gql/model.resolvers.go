@@ -155,12 +155,45 @@ func (r *mutationResolver) UpdatePublicStatusModelOrder(ctx context.Context, mod
 		client = r.client
 	}
 
-	return authz.RunAsHost(ctx, client, "update-public-status-model-order", func(hostCtx context.Context) (bool, error) {
+	ok, err := authz.RunAsHost(ctx, client, "update-public-status-model-order", func(hostCtx context.Context) (bool, error) {
 		if err := r.systemService.SetPublicStatusModelOrder(hostCtx, modelIDs); err != nil {
 			return false, fmt.Errorf("failed to update public status model order: %w", err)
 		}
 		return true, nil
 	})
+	if err != nil {
+		return false, err
+	}
+
+	// Register after-commit SystemService cache invalidation on the original ctx (RunAsHost detaches tx context).
+	r.systemService.InvalidateSystemValueCaches(ctx, biz.SystemKeyPublicStatusModelOrder)
+	return ok, nil
+}
+
+// UpdatePublicStatusDefaultRange is the resolver for the updatePublicStatusDefaultRange field.
+func (r *mutationResolver) UpdatePublicStatusDefaultRange(ctx context.Context, rangeArg biz.PublicStatusRange) (bool, error) {
+	if err := authz.RequireSystemUserScope(ctx, scopes.ScopeWriteChannels); err != nil {
+		return false, err
+	}
+
+	client := ent.FromContext(ctx)
+	if client == nil {
+		client = r.client
+	}
+
+	ok, err := authz.RunAsHost(ctx, client, "update-public-status-default-range", func(hostCtx context.Context) (bool, error) {
+		if err := r.systemService.SetPublicStatusDefaultRange(hostCtx, rangeArg); err != nil {
+			return false, fmt.Errorf("failed to update public status default range: %w", err)
+		}
+		return true, nil
+	})
+	if err != nil {
+		return false, err
+	}
+
+	// Register after-commit SystemService cache invalidation on the original ctx (RunAsHost detaches tx context).
+	r.systemService.InvalidateSystemValueCaches(ctx, biz.SystemKeyPublicStatusDefaultRange)
+	return ok, nil
 }
 
 // ApplyCatalogImport is the resolver for the applyCatalogImport field.

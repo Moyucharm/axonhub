@@ -57,9 +57,10 @@ function statusTextColor(level: AvailabilityStatusLevel): string {
 export interface ModelStatusRowProps {
   item: PublicModelAvailability;
   summary: ModelAvailabilitySummary;
+  intervalMinutes?: number;
 }
 
-export function ModelStatusRow({ item, summary }: ModelStatusRowProps) {
+export function ModelStatusRow({ item, summary, intervalMinutes }: ModelStatusRowProps) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -125,7 +126,7 @@ export function ModelStatusRow({ item, summary }: ModelStatusRowProps) {
       </TableCell>
 
       <TableCell className='min-w-40 border-0 bg-inherit px-4 py-3 text-center'>
-        <ModelAvailabilityBar points={item.points} />
+        <ModelAvailabilityBar points={item.points} intervalMinutes={intervalMinutes} />
       </TableCell>
 
       <TableCell className='w-28 border-0 bg-inherit px-4 py-3 text-center whitespace-nowrap'>

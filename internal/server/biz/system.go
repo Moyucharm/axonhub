@@ -99,6 +99,10 @@ const (
 	// for models shown on the public model availability status page.
 	SystemKeyPublicStatusModelOrder = "system_public_status_model_order"
 
+	// SystemKeyPublicStatusDefaultRange stores the default display window (1h/6h/12h/24h/3d)
+	// for the public model availability status page, independent of channel probe settings.
+	SystemKeyPublicStatusDefaultRange = "system_public_status_default_range"
+
 	// SystemKeyChannelSettings is the key used to store channel settings.
 	// The value is JSON-encoded SystemChannelSettings struct.
 	SystemKeyChannelSettings = "system_channel_settings"
@@ -711,6 +715,118 @@ func (p ProbeFrequency) MarshalGQL(w io.Writer) {
 	}
 
 	_, _ = io.WriteString(w, `"`+s+`"`)
+}
+
+// PublicStatusRange represents a display time window on the public model availability status page.
+type PublicStatusRange string
+
+const (
+	PublicStatusRange1Hour   PublicStatusRange = "1h"
+	PublicStatusRange6Hours  PublicStatusRange = "6h"
+	PublicStatusRange12Hours PublicStatusRange = "12h"
+	PublicStatusRange24Hours PublicStatusRange = "24h"
+	PublicStatusRange3Days   PublicStatusRange = "3d"
+)
+
+// ParsePublicStatusRange parses a query or stored range string.
+func ParsePublicStatusRange(raw string) (PublicStatusRange, bool) {
+	switch PublicStatusRange(strings.TrimSpace(raw)) {
+	case PublicStatusRange1Hour:
+		return PublicStatusRange1Hour, true
+	case PublicStatusRange6Hours:
+		return PublicStatusRange6Hours, true
+	case PublicStatusRange12Hours:
+		return PublicStatusRange12Hours, true
+	case PublicStatusRange24Hours:
+		return PublicStatusRange24Hours, true
+	case PublicStatusRange3Days:
+		return PublicStatusRange3Days, true
+	default:
+		return "", false
+	}
+}
+
+// RangeMinutes returns the total duration in minutes covered by the display range.
+func (r PublicStatusRange) RangeMinutes() int {
+	switch r {
+	case PublicStatusRange1Hour:
+		return 60
+	case PublicStatusRange6Hours:
+		return 360
+	case PublicStatusRange12Hours:
+		return 720
+	case PublicStatusRange24Hours:
+		return 1440
+	case PublicStatusRange3Days:
+		return 4320
+	default:
+		return 360
+	}
+}
+
+// DisplayIntervalMinutes returns the bucket size in minutes used to render the health bar.
+func (r PublicStatusRange) DisplayIntervalMinutes() int {
+	switch r {
+	case PublicStatusRange1Hour:
+		return 5
+	case PublicStatusRange6Hours:
+		return 15
+	case PublicStatusRange12Hours:
+		return 30
+	case PublicStatusRange24Hours:
+		return 60
+	case PublicStatusRange3Days:
+		return 180
+	default:
+		return 15
+	}
+}
+
+// MarshalGQL implements the graphql.Marshaler interface for PublicStatusRange.
+func (r PublicStatusRange) MarshalGQL(w io.Writer) {
+	var s string
+
+	switch r {
+	case PublicStatusRange1Hour:
+		s = "ONE_HOUR"
+	case PublicStatusRange6Hours:
+		s = "SIX_HOURS"
+	case PublicStatusRange12Hours:
+		s = "TWELVE_HOURS"
+	case PublicStatusRange24Hours:
+		s = "TWENTY_FOUR_HOURS"
+	case PublicStatusRange3Days:
+		s = "THREE_DAYS"
+	default:
+		s = "SIX_HOURS"
+	}
+
+	_, _ = io.WriteString(w, `"`+s+`"`)
+}
+
+// UnmarshalGQL implements the graphql.Unmarshaler interface for PublicStatusRange.
+func (r *PublicStatusRange) UnmarshalGQL(v any) error {
+	str, ok := v.(string)
+	if !ok {
+		return fmt.Errorf("PublicStatusRange must be a string")
+	}
+
+	switch str {
+	case "ONE_HOUR":
+		*r = PublicStatusRange1Hour
+	case "SIX_HOURS":
+		*r = PublicStatusRange6Hours
+	case "TWELVE_HOURS":
+		*r = PublicStatusRange12Hours
+	case "TWENTY_FOUR_HOURS":
+		*r = PublicStatusRange24Hours
+	case "THREE_DAYS":
+		*r = PublicStatusRange3Days
+	default:
+		return fmt.Errorf("invalid PublicStatusRange: %s", str)
+	}
+
+	return nil
 }
 
 // UnmarshalGQL implements the graphql.Unmarshaler interface for ProbeFrequency.
@@ -1554,6 +1670,44 @@ func (s *SystemService) SetPublicStatusModelOrder(ctx context.Context, modelIDs 
 	}
 
 	return s.setSystemValue(ctx, SystemKeyPublicStatusModelOrder, string(jsonBytes))
+}
+
+// PublicStatusDefaultRange retrieves the admin-configured default display window for the public status page.
+func (s *SystemService) PublicStatusDefaultRange(ctx context.Context) (PublicStatusRange, error) {
+	value, err := s.getSystemValue(ctx, SystemKeyPublicStatusDefaultRange)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return PublicStatusRange6Hours, nil
+		}
+
+		return "", fmt.Errorf("failed to get public status default range: %w", err)
+	}
+
+	parsed, ok := ParsePublicStatusRange(value)
+	if !ok {
+		return PublicStatusRange6Hours, nil
+	}
+	return parsed, nil
+}
+
+// PublicStatusDefaultRangeOrDefault retrieves the default display window or falls back to 6h.
+func (s *SystemService) PublicStatusDefaultRangeOrDefault(ctx context.Context) PublicStatusRange {
+	r, err := s.PublicStatusDefaultRange(ctx)
+	if err != nil {
+		log.Warn(ctx, "failed to get public status default range", log.Cause(err))
+		return PublicStatusRange6Hours
+	}
+	return r
+}
+
+// SetPublicStatusDefaultRange persists the admin-configured default display window for the public status page.
+func (s *SystemService) SetPublicStatusDefaultRange(ctx context.Context, r PublicStatusRange) error {
+	parsed, ok := ParsePublicStatusRange(string(r))
+	if !ok {
+		return fmt.Errorf("invalid public status default range: %q", r)
+	}
+
+	return s.setSystemValue(ctx, SystemKeyPublicStatusDefaultRange, string(parsed))
 }
 
 func normalizeSystemChannelSettings(setting *SystemChannelSettings) {

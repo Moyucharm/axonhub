@@ -627,10 +627,11 @@ func TestModelProbe_GetPublicModelStatusSanitizedAndAfterCommitInvalidation(t *t
 	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), client))
 
 	require.NoError(t, sysSvc.SetBrandName(ctx, "Azusa AI"))
+	// Changing channel probe frequency must NOT affect public model status default range (6h).
 	require.NoError(t, sysSvc.SetChannelSetting(ctx, SystemChannelSettings{
 		Probe: ChannelProbeSetting{
-			Enabled:   true,
-			Frequency: ProbeFrequency5Min,
+			Enabled:   false,
+			Frequency: ProbeFrequency1Min,
 		},
 	}))
 
@@ -688,15 +689,16 @@ func TestModelProbe_GetPublicModelStatusSanitizedAndAfterCommitInvalidation(t *t
 	require.NoError(t, err)
 
 	// Call with an unauthenticated background context (no user principal) to mirror /public/model-status.
-	resp, err := probeSvc.GetPublicModelStatus(t.Context())
+	resp, err := probeSvc.GetPublicModelStatus(t.Context(), "")
 	require.NoError(t, err)
 	assert.Equal(t, "Azusa AI", resp.BrandName)
-	assert.Equal(t, ProbeFrequency5Min, resp.Frequency)
-	assert.Equal(t, 5, resp.IntervalMinutes)
-	assert.Equal(t, 60, resp.RangeMinutes)
+	assert.Equal(t, PublicStatusRange6Hours, resp.Range)
+	assert.Equal(t, PublicStatusRange6Hours, resp.DefaultRange)
+	assert.Equal(t, 15, resp.IntervalMinutes)
+	assert.Equal(t, 360, resp.RangeMinutes)
 	require.Len(t, resp.Models, 1)
 	assert.Equal(t, "gpt-5", resp.Models[0].ModelID)
-	assert.Len(t, resp.Models[0].Points, 13) // 60m / 5m + 1 inclusive boundary point
+	assert.Len(t, resp.Models[0].Points, 24)
 
 	lastPoint := resp.Models[0].Points[len(resp.Models[0].Points)-1]
 	assert.Equal(t, 10, lastPoint.TotalRequestCount)
@@ -734,15 +736,23 @@ func TestModelProbe_GetPublicModelStatusSanitizedAndAfterCommitInvalidation(t *t
 	require.NoError(t, txCommit.Commit())
 	assert.Greater(t, probeSvc.currentCacheGen(), genBeforeRollback)
 
-	respAfter, err := probeSvc.GetPublicModelStatus(t.Context())
+	respAfter, err := probeSvc.GetPublicModelStatus(t.Context(), "")
 	require.NoError(t, err)
 	assert.Empty(t, respAfter.Models)
 
-	// System brandName / channel probe setting updates also invalidate the cache automatically.
+	// System brandName / public status default range updates also invalidate the cache automatically.
 	require.NoError(t, sysSvc.SetBrandName(ctx, "New Brand"))
-	respBrand, err := probeSvc.GetPublicModelStatus(t.Context())
+	respBrand, err := probeSvc.GetPublicModelStatus(t.Context(), "")
 	require.NoError(t, err)
 	assert.Equal(t, "New Brand", respBrand.BrandName)
+
+	require.NoError(t, sysSvc.SetPublicStatusDefaultRange(ctx, PublicStatusRange24Hours))
+	respRange, err := probeSvc.GetPublicModelStatus(t.Context(), "")
+	require.NoError(t, err)
+	assert.Equal(t, PublicStatusRange24Hours, respRange.Range)
+	assert.Equal(t, PublicStatusRange24Hours, respRange.DefaultRange)
+	assert.Equal(t, 60, respRange.IntervalMinutes)
+	assert.Equal(t, 1440, respRange.RangeMinutes)
 }
 
 func TestModelProbe_CustomPublicStatusOrderAndCacheInvalidation(t *testing.T) {
@@ -769,7 +779,7 @@ func TestModelProbe_CustomPublicStatusOrderAndCacheInvalidation(t *testing.T) {
 	createPublicModel("openai", "gpt-gamma", "GPT Gamma")
 
 	// Default order falls back to developer -> name -> model_id.
-	respDefault, err := probeSvc.GetPublicModelStatus(t.Context())
+	respDefault, err := probeSvc.GetPublicModelStatus(t.Context(), "")
 	require.NoError(t, err)
 	require.Len(t, respDefault.Models, 3)
 	assert.Equal(t, []string{"claude-alpha", "gemini-beta", "gpt-gamma"}, []string{
@@ -788,7 +798,7 @@ func TestModelProbe_CustomPublicStatusOrderAndCacheInvalidation(t *testing.T) {
 		"gpt-gamma",
 	}))
 
-	respOrdered, err := probeSvc.GetPublicModelStatus(t.Context())
+	respOrdered, err := probeSvc.GetPublicModelStatus(t.Context(), "")
 	require.NoError(t, err)
 	require.Len(t, respOrdered.Models, 3)
 	assert.Equal(t, []string{"gpt-gamma", "claude-alpha", "gemini-beta"}, []string{
@@ -799,7 +809,7 @@ func TestModelProbe_CustomPublicStatusOrderAndCacheInvalidation(t *testing.T) {
 
 	// Clearing custom order restores default alphabetical ordering immediately.
 	require.NoError(t, sysSvc.SetPublicStatusModelOrder(ctx, []string{}))
-	respReset, err := probeSvc.GetPublicModelStatus(t.Context())
+	respReset, err := probeSvc.GetPublicModelStatus(t.Context(), "")
 	require.NoError(t, err)
 	require.Len(t, respReset.Models, 3)
 	assert.Equal(t, []string{"claude-alpha", "gemini-beta", "gpt-gamma"}, []string{
@@ -854,4 +864,89 @@ func TestUpdateModel_PreservesPublicAvailabilityEnabledWhenOmitted(t *testing.T)
 	})
 	require.NoError(t, err)
 	assert.False(t, disabled.Settings.IsPublicAvailabilityEnabled())
+}
+
+func TestModelProbe_MultiRangeBucketRollupFrom5MinProbes(t *testing.T) {
+	client, _, probeSvc := newTestModelProbeFixture(t)
+	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), client))
+
+	m, err := client.Model.Create().
+		SetDeveloper("openai").
+		SetModelID("gpt-rollup").
+		SetType(model.TypeChat).
+		SetName("GPT Rollup").
+		SetIcon("OpenAI").
+		SetGroup("openai").
+		SetStatus(model.StatusEnabled).
+		SetModelCard(&objects.ModelCard{}).
+		SetSettings(&objects.ModelSettings{PublicAvailabilityEnabled: lo.ToPtr(true)}).
+		Save(ctx)
+	require.NoError(t, err)
+
+	endAligned := time.Now().UTC().Truncate(5 * time.Minute)
+	// Two 5-minute probes inside the latest 60-minute bucket (0m ago and 10m ago).
+	_, err = client.ModelProbe.Create().
+		SetModelID(m.ID).
+		SetTotalRequestCount(10).
+		SetSuccessRequestCount(10).
+		SetAvgTimeToFirstTokenMs(400).
+		SetAvgTokensPerSecond(60).
+		SetTimestamp(endAligned.Unix()).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = client.ModelProbe.Create().
+		SetModelID(m.ID).
+		SetTotalRequestCount(25).
+		SetSuccessRequestCount(20).
+		SetAvgTimeToFirstTokenMs(700).
+		SetAvgTokensPerSecond(90).
+		SetTimestamp(endAligned.Add(-10 * time.Minute).Unix()).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// One 5-minute probe inside the previous 60-minute bucket (65m ago).
+	_, err = client.ModelProbe.Create().
+		SetModelID(m.ID).
+		SetTotalRequestCount(5).
+		SetSuccessRequestCount(4).
+		SetAvgTimeToFirstTokenMs(300).
+		SetAvgTokensPerSecond(50).
+		SetTimestamp(endAligned.Add(-65 * time.Minute).Unix()).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 1h view (12 x 5m): keeps the two recent probes in distinct 5m buckets and excludes the 65m-old probe.
+	resp1h, err := probeSvc.GetPublicModelStatus(t.Context(), PublicStatusRange1Hour)
+	require.NoError(t, err)
+	require.Len(t, resp1h.Models, 1)
+	require.Len(t, resp1h.Models[0].Points, 12)
+	assert.Equal(t, 10, resp1h.Models[0].Points[11].TotalRequestCount)
+	assert.Equal(t, 25, resp1h.Models[0].Points[9].TotalRequestCount)
+
+	// 24h view (24 x 60m): merges the two recent 5m probes into bucket[23] with weighted averages,
+	// and places the 65m-old probe into bucket[22].
+	resp24h, err := probeSvc.GetPublicModelStatus(t.Context(), PublicStatusRange24Hours)
+	require.NoError(t, err)
+	require.Len(t, resp24h.Models, 1)
+	require.Len(t, resp24h.Models[0].Points, 24)
+
+	latest := resp24h.Models[0].Points[23]
+	assert.Equal(t, 35, latest.TotalRequestCount)
+	assert.Equal(t, 30, latest.SuccessRequestCount)
+	require.NotNil(t, latest.AvgTimeToFirstTokenMs)
+	assert.InDelta(t, 600.0, *latest.AvgTimeToFirstTokenMs, 0.01) // (400*10 + 700*20) / 30
+	require.NotNil(t, latest.AvgTokensPerSecond)
+	assert.InDelta(t, 80.0, *latest.AvgTokensPerSecond, 0.01) // (60*10 + 90*20) / 30
+
+	prevHour := resp24h.Models[0].Points[22]
+	assert.Equal(t, 5, prevHour.TotalRequestCount)
+	assert.Equal(t, 4, prevHour.SuccessRequestCount)
+
+	// 3d view (24 x 180m): merges all three probes into the latest 3-hour bucket[23].
+	resp3d, err := probeSvc.GetPublicModelStatus(t.Context(), PublicStatusRange3Days)
+	require.NoError(t, err)
+	require.Len(t, resp3d.Models, 1)
+	require.Len(t, resp3d.Models[0].Points, 24)
+	assert.Equal(t, 40, resp3d.Models[0].Points[23].TotalRequestCount)
+	assert.Equal(t, 34, resp3d.Models[0].Points[23].SuccessRequestCount)
 }

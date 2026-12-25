@@ -114,6 +114,7 @@ var systemConfigBackupKeys = []string{
 	biz.SystemKeyWebhookNotifierConfig,
 	biz.SystemKeyModelSettings,
 	biz.SystemKeyPublicStatusModelOrder,
+	biz.SystemKeyPublicStatusDefaultRange,
 	biz.SystemKeyChannelSettings,
 	biz.SystemKeyGeneralSettings,
 	biz.SystemKeyUserAgentPassThrough,

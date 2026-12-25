@@ -72,7 +72,31 @@ func TestPublicStatusHandlers_GetModelStatus(t *testing.T) {
 	var payload biz.PublicModelStatusResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))
 	assert.Equal(t, "AxonHub", payload.BrandName)
+	assert.Equal(t, biz.PublicStatusRange6Hours, payload.Range)
+	assert.Equal(t, biz.PublicStatusRange6Hours, payload.DefaultRange)
+	assert.Equal(t, 15, payload.IntervalMinutes)
+	assert.Equal(t, 360, payload.RangeMinutes)
 	require.Len(t, payload.Models, 1)
 	assert.Equal(t, "claude-sonnet-4-5", payload.Models[0].ModelID)
-	assert.NotEmpty(t, payload.Models[0].Points)
+	assert.Len(t, payload.Models[0].Points, 24)
+
+	// Explicit ?range=1h overrides default range cleanly.
+	req1h := httptest.NewRequest(http.MethodGet, "/public/model-status?range=1h", nil)
+	rec1h := httptest.NewRecorder()
+	router.ServeHTTP(rec1h, req1h)
+	require.Equal(t, http.StatusOK, rec1h.Code)
+	var payload1h biz.PublicModelStatusResponse
+	require.NoError(t, json.Unmarshal(rec1h.Body.Bytes(), &payload1h))
+	assert.Equal(t, biz.PublicStatusRange1Hour, payload1h.Range)
+	assert.Equal(t, biz.PublicStatusRange6Hours, payload1h.DefaultRange)
+	assert.Equal(t, 5, payload1h.IntervalMinutes)
+	assert.Equal(t, 60, payload1h.RangeMinutes)
+	require.Len(t, payload1h.Models, 1)
+	assert.Len(t, payload1h.Models[0].Points, 12)
+
+	// Invalid range query returns 400 Bad Request.
+	reqBad := httptest.NewRequest(http.MethodGet, "/public/model-status?range=99d", nil)
+	recBad := httptest.NewRecorder()
+	router.ServeHTTP(recBad, reqBad)
+	assert.Equal(t, http.StatusBadRequest, recBad.Code)
 }

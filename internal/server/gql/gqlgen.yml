@@ -917,6 +917,9 @@ models:
   ProbeFrequency:
     model:
       - github.com/looplj/axonhub/internal/server/biz.ProbeFrequency
+  PublicStatusRange:
+    model:
+      - github.com/looplj/axonhub/internal/server/biz.PublicStatusRange
   AutoSyncFrequency:
     model:
       - github.com/looplj/axonhub/internal/server/biz.AutoSyncFrequency

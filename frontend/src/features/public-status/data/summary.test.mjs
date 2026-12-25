@@ -10,9 +10,12 @@ import {
   resolveConsoleLandingPath,
 } from './session.ts';
 import {
+  PUBLIC_STATUS_RANGES,
   classifyProbePoint,
   compareDefaultPublicModelOrder,
   cyclePublicStatusSort,
+  formatProbeBucketRange,
+  publicStatusRangeToGraphQLEnum,
   sortPublicModelEntries,
   summarizeModelAvailability,
 } from './summary.ts';
@@ -173,6 +176,22 @@ test('cyclePublicStatusSort and sortPublicModelEntries handle 3-state cycling an
     defaultSorted.map((m) => m.modelId),
     ['fast-model', 'slow-model', 'idle-model']
   );
+});
+
+test('publicStatusRangeToGraphQLEnum maps every supported display range', () => {
+  assert.deepEqual(
+    PUBLIC_STATUS_RANGES.map((r) => publicStatusRangeToGraphQLEnum(r)),
+    ['ONE_HOUR', 'SIX_HOURS', 'TWELVE_HOURS', 'TWENTY_FOUR_HOURS', 'THREE_DAYS']
+  );
+});
+
+test('formatProbeBucketRange formats same-day and cross-day bucket spans accurately', () => {
+  const sameDayEnd = Math.floor(new Date(2026, 11, 25, 15, 0, 0).getTime() / 1000);
+  assert.equal(formatProbeBucketRange(sameDayEnd, 15), '12-25 14:45–15:00');
+  assert.equal(formatProbeBucketRange(sameDayEnd, 0), '12-25 15:00');
+
+  const crossDayEnd = Math.floor(new Date(2026, 11, 25, 1, 30, 0).getTime() / 1000);
+  assert.equal(formatProbeBucketRange(crossDayEnd, 180), '12-24 22:30–12-25 01:30');
 });
 
 test('public status paths never trigger unauthorized redirect even with a stale token', () => {

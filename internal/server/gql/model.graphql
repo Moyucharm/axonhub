@@ -251,6 +251,15 @@ extend type Mutation {
   bulkEnableModels(ids: [ID!]!): Boolean!
   bulkDeleteModels(ids: [ID!]!): Boolean!
   updatePublicStatusModelOrder(modelIDs: [String!]!): Boolean!
+  updatePublicStatusDefaultRange(range: PublicStatusRange!): Boolean!
+}
+
+enum PublicStatusRange {
+  ONE_HOUR
+  SIX_HOURS
+  TWELVE_HOURS
+  TWENTY_FOUR_HOURS
+  THREE_DAYS
 }
 
 enum ReferencePriceField { input output cacheRead cacheWrite }

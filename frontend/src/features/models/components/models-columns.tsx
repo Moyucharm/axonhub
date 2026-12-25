@@ -45,7 +45,7 @@ function StatusSwitchCell({ row }: { row: Row<Model> }) {
   );
 }
 
-// Public status page toggle button styled to match the association rule/channel buttons.
+// Minimal ghost icon toggle matching the toolCall/actions column density.
 function PublicStatusPageCell({ row }: { row: Row<Model> }) {
   const model = row.original;
   const { t } = useTranslation();
@@ -54,6 +54,7 @@ function PublicStatusPageCell({ row }: { row: Row<Model> }) {
   const updateModel = useUpdateModel();
   const isArchived = model.status === 'archived';
   const isPublic = Boolean(model.settings?.publicAvailabilityEnabled);
+  const statusLabel = isPublic ? t('models.publicAvailability.shown') : t('models.publicAvailability.hidden');
 
   const handleToggle = useCallback(async () => {
     if (isArchived || updateModel.isPending) return;
@@ -72,16 +73,21 @@ function PublicStatusPageCell({ row }: { row: Row<Model> }) {
   if (!canWriteSystemModels) {
     return (
       <div className='flex justify-center'>
-        <Badge
-          variant='outline'
-          className={
-            isPublic
-              ? 'border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400'
-              : 'text-muted-foreground'
-          }
-        >
-          {isPublic ? t('models.publicAvailability.shown') : t('models.publicAvailability.hidden')}
-        </Badge>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span
+              className={
+                isPublic
+                  ? 'text-primary inline-flex h-8 w-8 items-center justify-center'
+                  : 'text-muted-foreground/45 inline-flex h-8 w-8 items-center justify-center'
+              }
+              aria-label={`${t('models.columns.publicAvailability')}: ${statusLabel}`}
+            >
+              {isPublic ? <IconEye className='h-4 w-4' /> : <IconEyeOff className='h-4 w-4' />}
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>{statusLabel}</TooltipContent>
+        </Tooltip>
       </div>
     );
   }
@@ -91,24 +97,23 @@ function PublicStatusPageCell({ row }: { row: Row<Model> }) {
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
-            size='sm'
-            variant='outline'
+            size='icon-sm'
+            variant='ghost'
             className={
               isPublic
-                ? 'h-8 gap-1.5 border-green-500/40 bg-green-500/10 px-2.5 text-green-700 hover:bg-green-500/15 hover:text-green-700 dark:text-green-400 dark:hover:text-green-400'
-                : 'text-muted-foreground h-8 gap-1.5 px-2.5'
+                ? 'text-primary hover:bg-accent hover:text-primary'
+                : 'text-muted-foreground/45 hover:bg-accent hover:text-foreground'
             }
             onClick={() => void handleToggle()}
             disabled={isArchived || updateModel.isPending}
             data-testid='model-public-availability-table-toggle'
             aria-pressed={isPublic}
-            aria-label={`${t('models.columns.publicAvailability')}: ${isPublic ? t('models.publicAvailability.shown') : t('models.publicAvailability.hidden')}`}
+            aria-label={`${t('models.columns.publicAvailability')}: ${statusLabel}`}
           >
-            {isPublic ? <IconEye className='h-3.5 w-3.5 shrink-0' /> : <IconEyeOff className='h-3.5 w-3.5 shrink-0' />}
-            <span className='text-xs'>{isPublic ? t('models.publicAvailability.shown') : t('models.publicAvailability.hidden')}</span>
+            {isPublic ? <IconEye className='h-4 w-4' /> : <IconEyeOff className='h-4 w-4' />}
           </Button>
         </TooltipTrigger>
-        <TooltipContent>{t('models.fields.publicAvailabilityDescription')}</TooltipContent>
+        <TooltipContent>{statusLabel}</TooltipContent>
       </Tooltip>
     </div>
   );
@@ -361,7 +366,7 @@ export const createColumns = (t: ReturnType<typeof useTranslation>['t'], canWrit
       ),
       cell: PublicStatusPageCell,
       meta: {
-        className: 'w-28 min-w-28 text-center whitespace-nowrap',
+        className: 'w-24 min-w-24 text-center whitespace-nowrap',
       },
       enableSorting: false,
     },

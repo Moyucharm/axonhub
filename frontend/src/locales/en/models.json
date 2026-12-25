@@ -35,7 +35,7 @@
   "models.actions.settings": "Settings",
   "models.actions.detectUnassociated": "Detect Unassociated",
   "models.actions.publicStatusPage": "Status Page",
-  "models.actions.publicStatusOrdering": "Status Order",
+  "models.actions.publicStatusOrdering": "Status Settings",
   "models.filters.filterByName": "Filter by name or model ID...",
   "models.fields.developer": "Developer",
   "models.fields.selectDeveloper": "Select developer",

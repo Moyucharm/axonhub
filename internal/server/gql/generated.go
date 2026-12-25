@@ -1604,6 +1604,7 @@ type ComplexityRoot struct {
 		UpdatePromptProtectionRuleStatus      func(childComplexity int, id objects.GUID, status promptprotectionrule.Status) int
 		UpdatePromptStatus                    func(childComplexity int, id objects.GUID, status prompt.Status) int
 		UpdateProviderQuotaCollectionSettings func(childComplexity int, input UpdateProviderQuotaCollectionSettingsInput) int
+		UpdatePublicStatusDefaultRange        func(childComplexity int, rangeArg biz.PublicStatusRange) int
 		UpdatePublicStatusModelOrder          func(childComplexity int, modelIDs []string) int
 		UpdateQuotaRoutingSettings            func(childComplexity int, input UpdateQuotaRoutingSettingsInput) int
 		UpdateRetryPolicy                     func(childComplexity int, input biz.RetryPolicy) int
@@ -3069,6 +3070,7 @@ type MutationResolver interface {
 	BulkEnableModels(ctx context.Context, ids []*objects.GUID) (bool, error)
 	BulkDeleteModels(ctx context.Context, ids []*objects.GUID) (bool, error)
 	UpdatePublicStatusModelOrder(ctx context.Context, modelIDs []string) (bool, error)
+	UpdatePublicStatusDefaultRange(ctx context.Context, rangeArg biz.PublicStatusRange) (bool, error)
 	ApplyCatalogImport(ctx context.Context, scope biz.CatalogImportScope, revision string, selections []*biz.CatalogImportSelection) ([]*biz.CatalogImportOutcome, error)
 	Backup(ctx context.Context, input backup.BackupOptions) (*BackupPayload, error)
 	Restore(ctx context.Context, file graphql.Upload, input backup.RestoreOptions) (*RestorePayload, error)
@@ -10201,6 +10203,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.complexity.Mutation.UpdateProviderQuotaCollectionSettings(childComplexity, args["input"].(UpdateProviderQuotaCollectionSettingsInput)), true
+	case "Mutation.updatePublicStatusDefaultRange":
+		if e.complexity.Mutation.UpdatePublicStatusDefaultRange == nil {
+			break
+		}
+
+		args, err := ec.field_Mutation_updatePublicStatusDefaultRange_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.complexity.Mutation.UpdatePublicStatusDefaultRange(childComplexity, args["range"].(biz.PublicStatusRange)), true
 	case "Mutation.updatePublicStatusModelOrder":
 		if e.complexity.Mutation.UpdatePublicStatusModelOrder == nil {
 			break
@@ -18309,6 +18322,17 @@ func (ec *executionContext) field_Mutation_updateProviderQuotaCollectionSettings
 		return nil, err
 	}
 	args["input"] = arg0
+	return args, nil
+}
+
+func (ec *executionContext) field_Mutation_updatePublicStatusDefaultRange_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "range", ec.unmarshalNPublicStatusRange2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusRange)
+	if err != nil {
+		return nil, err
+	}
+	args["range"] = arg0
 	return args, nil
 }
 
@@ -53883,6 +53907,47 @@ func (ec *executionContext) fieldContext_Mutation_updatePublicStatusModelOrder(c
 	}()
 	ctx = graphql.WithFieldContext(ctx, fc)
 	if fc.Args, err = ec.field_Mutation_updatePublicStatusModelOrder_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Mutation_updatePublicStatusDefaultRange(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		ec.fieldContext_Mutation_updatePublicStatusDefaultRange,
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.resolvers.Mutation().UpdatePublicStatusDefaultRange(ctx, fc.Args["range"].(biz.PublicStatusRange))
+		},
+		nil,
+		ec.marshalNBoolean2bool,
+		true,
+		true,
+	)
+}
+
+func (ec *executionContext) fieldContext_Mutation_updatePublicStatusDefaultRange(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Mutation",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Boolean does not have child fields")
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Mutation_updatePublicStatusDefaultRange_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
 		ec.Error(ctx, err)
 		return fc, err
 	}
@@ -126275,6 +126340,13 @@ func (ec *executionContext) _Mutation(ctx context.Context, sel ast.SelectionSet)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "updatePublicStatusDefaultRange":
+			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
+				return ec._Mutation_updatePublicStatusDefaultRange(ctx, field)
+			})
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "applyCatalogImport":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Mutation_applyCatalogImport(ctx, field)
@@ -146885,6 +146957,16 @@ func (ec *executionContext) marshalNProxyType2githubᚗcomᚋloopljᚋaxonhubᚋ
 		}
 	}
 	return res
+}
+
+func (ec *executionContext) unmarshalNPublicStatusRange2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusRange(ctx context.Context, v any) (biz.PublicStatusRange, error) {
+	var res biz.PublicStatusRange
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNPublicStatusRange2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐPublicStatusRange(ctx context.Context, sel ast.SelectionSet, v biz.PublicStatusRange) graphql.Marshaler {
+	return v
 }
 
 func (ec *executionContext) unmarshalNQueryCPACredentialsInput2githubᚗcomᚋloopljᚋaxonhubᚋinternalᚋserverᚋbizᚐQueryCPACredentialsInput(ctx context.Context, v any) (biz.QueryCPACredentialsInput, error) {

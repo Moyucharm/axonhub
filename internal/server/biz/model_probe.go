@@ -1,7 +1,7 @@
-// 职责: 按渠道探测频率被动聚合开启公开检测的模型卡可用性，并提供脱敏后的公开查询结果。
+// 职责: 按固定 5 分钟粒度被动聚合开启公开检测的模型卡可用性，并按展示窗口实时合并返回脱敏状态。
 // 关联文件:
 //   internal/ent/schema/model_probe.go
-//   internal/server/biz/channel_probe.go
+//   internal/server/biz/system.go
 //   internal/server/biz/model_association_matcher.go
 //   internal/server/biz/model_settings_inheritance.go
 //   internal/server/api/public_status.go
@@ -9,6 +9,7 @@
 //   .agents/rules/biz-services.md
 //   .agents/rules/go-general.md
 // 注意事项:
+//   完全独立于渠道探测设置（ChannelSetting.Probe），固定按 5 分钟 UTC 边界落库，查询时按 1h/6h/12h/24h/3d 实时聚合展示。
 //   仅统计 source='api' 且 status IN ('completed','failed') 的最终请求，忽略 test、playground 与 canceled。
 //   采用两级归因：显式命中启用模型卡时独占归属该模型卡；未命中任何模型卡的别名回退请求再按模型卡展开路由归属。
 //   每次定时调度同时重算上一窗口并以 (model_id, timestamp) upsert 更新，补齐跨窗口才进入终态的慢请求与重试请求。
@@ -42,9 +43,11 @@ import (
 )
 
 const (
-	defaultPublicStatusCacheTTL = 15 * time.Second
-	executionQueryBatchSize     = 500
-	publicStatusLoadTimeout     = 10 * time.Second
+	defaultPublicStatusCacheTTL   = 15 * time.Second
+	executionQueryBatchSize       = 500
+	publicStatusLoadTimeout       = 10 * time.Second
+	modelProbeCollectionFrequency = ProbeFrequency5Min
+	modelProbeCollectionInterval  = 5 * time.Minute
 )
 
 // sqlQueryDriver is the minimal capability interface satisfied by both *entsql.Driver
@@ -76,11 +79,17 @@ type PublicModelAvailability struct {
 // PublicModelStatusResponse is the payload returned by the unauthenticated status endpoint.
 type PublicModelStatusResponse struct {
 	BrandName       string                     `json:"brandName"`
-	Frequency       ProbeFrequency             `json:"frequency"`
+	Range           PublicStatusRange          `json:"range"`
+	DefaultRange    PublicStatusRange          `json:"defaultRange"`
 	IntervalMinutes int                        `json:"intervalMinutes"`
 	RangeMinutes    int                        `json:"rangeMinutes"`
 	UpdatedAt       time.Time                  `json:"updatedAt"`
 	Models          []*PublicModelAvailability `json:"models"`
+}
+
+type cachedPublicStatusEntry struct {
+	resp *PublicModelStatusResponse
+	at   time.Time
 }
 
 // ModelProbeServiceParams contains dependencies for ModelProbeService.
@@ -102,8 +111,7 @@ type ModelProbeService struct {
 
 	cacheMu      sync.RWMutex
 	cacheGen     uint64
-	cachedStatus *PublicModelStatusResponse
-	cachedAt     time.Time
+	cachedByKey  map[PublicStatusRange]cachedPublicStatusEntry
 	cacheTTL     time.Duration
 	loadGroup    singleflight.Group
 }
@@ -115,6 +123,7 @@ func NewModelProbeService(params ModelProbeServiceParams) *ModelProbeService {
 			db: params.Ent,
 		},
 		SystemService: params.SystemService,
+		cachedByKey:   make(map[PublicStatusRange]cachedPublicStatusEntry),
 		cacheTTL:      defaultPublicStatusCacheTTL,
 	}
 
@@ -155,9 +164,9 @@ func (svc *ModelProbeService) registerCacheInvalidationHooks(client *ent.Client)
 			if m, ok := mutation.(*ent.SystemMutation); ok {
 				if key, exists := m.Key(); exists &&
 					key != SystemKeyBrandName &&
-					key != SystemKeyChannelSettings &&
 					key != SystemKeyModelSettings &&
-					key != SystemKeyPublicStatusModelOrder {
+					key != SystemKeyPublicStatusModelOrder &&
+					key != SystemKeyPublicStatusDefaultRange {
 					return value, nil
 				}
 				if tx, txErr := m.Tx(); txErr == nil {
@@ -181,12 +190,11 @@ func (svc *ModelProbeService) RegisterScheduledTasks(ctx context.Context, s *sch
 	}, svc.runProbePeriodically)
 }
 
-// InvalidatePublicCache bumps the cache generation and clears the cached public status response.
+// InvalidatePublicCache bumps the cache generation and clears all cached public status responses.
 func (svc *ModelProbeService) InvalidatePublicCache() {
 	svc.cacheMu.Lock()
 	svc.cacheGen++
-	svc.cachedStatus = nil
-	svc.cachedAt = time.Time{}
+	clear(svc.cachedByKey)
 	svc.cacheMu.Unlock()
 }
 
@@ -195,16 +203,6 @@ func (svc *ModelProbeService) currentCacheGen() uint64 {
 	gen := svc.cacheGen
 	svc.cacheMu.RUnlock()
 	return gen
-}
-
-func normalizeProbeSetting(setting ChannelProbeSetting) ChannelProbeSetting {
-	switch setting.Frequency {
-	case ProbeFrequency1Min, ProbeFrequency5Min, ProbeFrequency30Min, ProbeFrequency1Hour:
-		return setting
-	default:
-		setting.Frequency = ProbeFrequency1Min
-		return setting
-	}
 }
 
 type modelProbeAccumulator struct {
@@ -426,13 +424,8 @@ func (idx *publicModelRouteIndex) attributeRequest(req *modelProbeRequestRow, ex
 }
 
 func (svc *ModelProbeService) runProbe(ctx context.Context) {
-	// Reuse ChannelSetting.Probe.Frequency for bucket granularity, while intentionally staying
-	// decoupled from ChannelSetting.Probe.Enabled: public model availability is purely passive
-	// (no upstream probe requests) and opted in per model card via PublicAvailabilityEnabled.
-	setting := svc.SystemService.ChannelSettingOrDefault(ctx)
-	probeSetting := normalizeProbeSetting(setting.Probe)
-	intervalMinutes := probeSetting.GetIntervalMinutes()
-	interval := time.Duration(intervalMinutes) * time.Minute
+	// Collect passively on a fixed 5-minute UTC cadence, completely decoupled from ChannelSetting.Probe.
+	interval := modelProbeCollectionInterval
 	now := xtime.UTCNow()
 	alignedTime := now.Truncate(interval)
 	timestamp := alignedTime.Unix()
@@ -445,7 +438,7 @@ func (svc *ModelProbeService) runProbe(ctx context.Context) {
 		)
 		return
 	}
-	if !svc.lastExecutionTime.IsZero() && !shouldRunProbe(probeSetting.Frequency, now, svc.lastExecutionTime) {
+	if !svc.lastExecutionTime.IsZero() && !shouldRunProbe(modelProbeCollectionFrequency, now, svc.lastExecutionTime) {
 		svc.mu.Unlock()
 		log.Debug(ctx, "Skipping model probe, already executed for this interval",
 			log.Int64("timestamp", timestamp),
@@ -749,16 +742,23 @@ WHERE request_id IN (%s)`, strings.Join(placeholders, ","))
 }
 
 // GetPublicModelStatus returns the sanitized availability time-series for all enabled public models.
-func (svc *ModelProbeService) GetPublicModelStatus(ctx context.Context) (*PublicModelStatusResponse, error) {
+// When requestedRange is empty or unrecognized, the admin-configured default display range is used.
+func (svc *ModelProbeService) GetPublicModelStatus(ctx context.Context, requestedRange PublicStatusRange) (*PublicModelStatusResponse, error) {
+	var cacheKey PublicStatusRange
+	if parsed, ok := ParsePublicStatusRange(string(requestedRange)); ok {
+		cacheKey = parsed
+	}
+
 	now := xtime.UTCNow()
 
-	if cached := svc.getCachedStatus(now); cached != nil {
+	if cached := svc.getCachedStatus(cacheKey, now); cached != nil {
 		return cached, nil
 	}
 
-	val, err, _ := svc.loadGroup.Do("public-model-status", func() (any, error) {
+	sfKey := "public-model-status:" + string(cacheKey)
+	val, err, _ := svc.loadGroup.Do(sfKey, func() (any, error) {
 		loadNow := xtime.UTCNow()
-		if cached := svc.getCachedStatus(loadNow); cached != nil {
+		if cached := svc.getCachedStatus(cacheKey, loadNow); cached != nil {
 			return cached, nil
 		}
 
@@ -768,7 +768,7 @@ func (svc *ModelProbeService) GetPublicModelStatus(ctx context.Context) (*Public
 		defer cancel()
 
 		resp, err := authz.RunAsHost(loadCtx, svc.db, "public_model_status", func(hostCtx context.Context) (*PublicModelStatusResponse, error) {
-			return svc.loadPublicModelStatus(hostCtx, loadNow)
+			return svc.loadPublicModelStatus(hostCtx, loadNow, cacheKey)
 		})
 		if err != nil {
 			return nil, err
@@ -777,8 +777,10 @@ func (svc *ModelProbeService) GetPublicModelStatus(ctx context.Context) (*Public
 		// Only populate the cache when no invalidation occurred while loading.
 		svc.cacheMu.Lock()
 		if svc.cacheGen == startGen {
-			svc.cachedStatus = resp
-			svc.cachedAt = loadNow
+			svc.cachedByKey[cacheKey] = cachedPublicStatusEntry{
+				resp: resp,
+				at:   loadNow,
+			}
 		}
 		svc.cacheMu.Unlock()
 
@@ -791,16 +793,96 @@ func (svc *ModelProbeService) GetPublicModelStatus(ctx context.Context) (*Public
 	return val.(*PublicModelStatusResponse), nil
 }
 
-func (svc *ModelProbeService) getCachedStatus(now time.Time) *PublicModelStatusResponse {
+func (svc *ModelProbeService) getCachedStatus(cacheKey PublicStatusRange, now time.Time) *PublicModelStatusResponse {
 	svc.cacheMu.RLock()
 	defer svc.cacheMu.RUnlock()
-	if svc.cachedStatus != nil && svc.cacheTTL > 0 && now.Sub(svc.cachedAt) < svc.cacheTTL {
-		return svc.cachedStatus
+	if entry, ok := svc.cachedByKey[cacheKey]; ok && entry.resp != nil && svc.cacheTTL > 0 && now.Sub(entry.at) < svc.cacheTTL {
+		return entry.resp
 	}
 	return nil
 }
 
-func (svc *ModelProbeService) loadPublicModelStatus(ctx context.Context, now time.Time) (*PublicModelStatusResponse, error) {
+func buildPublicStatusBuckets(now time.Time, activeRange PublicStatusRange) (timestamps []int64, startExclusive, endInclusive, intervalSec int64) {
+	endAligned := now.UTC().Truncate(modelProbeCollectionInterval)
+	intervalSec = int64(activeRange.DisplayIntervalMinutes()) * 60
+	rangeSec := int64(activeRange.RangeMinutes()) * 60
+	bucketCount := int(rangeSec / intervalSec)
+
+	endInclusive = endAligned.Unix()
+	startExclusive = endInclusive - rangeSec
+
+	timestamps = make([]int64, bucketCount)
+	for i := range bucketCount {
+		timestamps[i] = endInclusive - int64(bucketCount-1-i)*intervalSec
+	}
+	return timestamps, startExclusive, endInclusive, intervalSec
+}
+
+type bucketRollup struct {
+	total      int
+	success    int
+	ttftSum    float64
+	ttftWeight float64
+	tpsSum     float64
+	tpsWeight  float64
+}
+
+// aggregateProbesIntoBuckets merges stored 5-minute probes into display buckets.
+// Note: TTFT/TPS averages are weighted by each 5-minute bucket's SuccessRequestCount, which is
+// an approximation when a coarser bucket mixes streaming and non-streaming sub-buckets (without
+// adding separate streaming-count columns to model_probes).
+func aggregateProbesIntoBuckets(probes []*ent.ModelProbe, timestamps []int64, endInclusive, intervalSec int64) []*ModelProbePoint {
+	rollups := make([]bucketRollup, len(timestamps))
+	for _, p := range probes {
+		if p == nil {
+			continue
+		}
+		offset := endInclusive - p.Timestamp
+		if offset < 0 {
+			continue
+		}
+		idx := len(timestamps) - 1 - int(offset/intervalSec)
+		if idx < 0 || idx >= len(timestamps) {
+			continue
+		}
+
+		r := &rollups[idx]
+		r.total += p.TotalRequestCount
+		r.success += p.SuccessRequestCount
+
+		weight := float64(max(p.SuccessRequestCount, 1))
+		if p.AvgTimeToFirstTokenMs != nil && *p.AvgTimeToFirstTokenMs > 0 {
+			r.ttftSum += *p.AvgTimeToFirstTokenMs * weight
+			r.ttftWeight += weight
+		}
+		if p.AvgTokensPerSecond != nil && *p.AvgTokensPerSecond > 0 {
+			r.tpsSum += *p.AvgTokensPerSecond * weight
+			r.tpsWeight += weight
+		}
+	}
+
+	points := make([]*ModelProbePoint, len(timestamps))
+	for i, ts := range timestamps {
+		r := rollups[i]
+		pt := &ModelProbePoint{
+			Timestamp:           ts,
+			TotalRequestCount:   r.total,
+			SuccessRequestCount: r.success,
+		}
+		if r.ttftWeight > 0 {
+			v := r.ttftSum / r.ttftWeight
+			pt.AvgTimeToFirstTokenMs = &v
+		}
+		if r.tpsWeight > 0 {
+			v := r.tpsSum / r.tpsWeight
+			pt.AvgTokensPerSecond = &v
+		}
+		points[i] = pt
+	}
+	return points
+}
+
+func (svc *ModelProbeService) loadPublicModelStatus(ctx context.Context, now time.Time, requestedRange PublicStatusRange) (*PublicModelStatusResponse, error) {
 	db := ent.FromContext(ctx)
 	if db == nil {
 		db = svc.db
@@ -811,14 +893,15 @@ func (svc *ModelProbeService) loadPublicModelStatus(ctx context.Context, now tim
 		brandName = "AxonHub"
 	}
 
-	setting := svc.SystemService.ChannelSettingOrDefault(ctx)
-	probeSetting := normalizeProbeSetting(setting.Probe)
-	intervalMinutes := probeSetting.GetIntervalMinutes()
-	rangeMinutes := probeSetting.GetQueryRangeMinutes()
+	defaultRange := svc.SystemService.PublicStatusDefaultRangeOrDefault(ctx)
+	activeRange := defaultRange
+	if parsed, ok := ParsePublicStatusRange(string(requestedRange)); ok {
+		activeRange = parsed
+	}
 
-	timestamps := generateTimestamps(probeSetting, now)
-	startTimestamp := timestamps[0]
-	endTimestamp := timestamps[len(timestamps)-1]
+	intervalMinutes := activeRange.DisplayIntervalMinutes()
+	rangeMinutes := activeRange.RangeMinutes()
+	timestamps, startExclusive, endInclusive, intervalSec := buildPublicStatusBuckets(now, activeRange)
 
 	enabledModels, err := db.Model.Query().
 		Where(model.StatusEQ(model.StatusEnabled)).
@@ -843,7 +926,8 @@ func (svc *ModelProbeService) loadPublicModelStatus(ctx context.Context, now tim
 	if len(publicModels) == 0 {
 		return &PublicModelStatusResponse{
 			BrandName:       brandName,
-			Frequency:       probeSetting.Frequency,
+			Range:           activeRange,
+			DefaultRange:    defaultRange,
 			IntervalMinutes: intervalMinutes,
 			RangeMinutes:    rangeMinutes,
 			UpdatedAt:       now,
@@ -859,8 +943,8 @@ func (svc *ModelProbeService) loadPublicModelStatus(ctx context.Context, now tim
 	probes, err := db.ModelProbe.Query().
 		Where(
 			modelprobe.ModelIDIn(modelDBIDs...),
-			modelprobe.TimestampGTE(startTimestamp),
-			modelprobe.TimestampLTE(endTimestamp),
+			modelprobe.TimestampGT(startExclusive),
+			modelprobe.TimestampLTE(endInclusive),
 		).
 		Order(ent.Asc(modelprobe.FieldTimestamp)).
 		All(ctx)
@@ -868,34 +952,13 @@ func (svc *ModelProbeService) loadPublicModelStatus(ctx context.Context, now tim
 		return nil, fmt.Errorf("query model probes: %w", err)
 	}
 
-	probeMap := make(map[int]map[int64]*ent.ModelProbe, len(publicModels))
+	probesByModel := make(map[int][]*ent.ModelProbe, len(publicModels))
 	for _, p := range probes {
-		if probeMap[p.ModelID] == nil {
-			probeMap[p.ModelID] = make(map[int64]*ent.ModelProbe)
-		}
-		probeMap[p.ModelID][p.Timestamp] = p
+		probesByModel[p.ModelID] = append(probesByModel[p.ModelID], p)
 	}
 
 	for _, m := range publicModels {
-		points := make([]*ModelProbePoint, 0, len(timestamps))
-		modelProbes := probeMap[m.ID]
-		for _, ts := range timestamps {
-			if p, ok := modelProbes[ts]; ok {
-				points = append(points, &ModelProbePoint{
-					Timestamp:             ts,
-					TotalRequestCount:     p.TotalRequestCount,
-					SuccessRequestCount:   p.SuccessRequestCount,
-					AvgTokensPerSecond:    p.AvgTokensPerSecond,
-					AvgTimeToFirstTokenMs: p.AvgTimeToFirstTokenMs,
-				})
-			} else {
-				points = append(points, &ModelProbePoint{
-					Timestamp:           ts,
-					TotalRequestCount:   0,
-					SuccessRequestCount: 0,
-				})
-			}
-		}
+		points := aggregateProbesIntoBuckets(probesByModel[m.ID], timestamps, endInclusive, intervalSec)
 
 		resultModels = append(resultModels, &PublicModelAvailability{
 			ModelID:   m.ModelID,
@@ -909,7 +972,8 @@ func (svc *ModelProbeService) loadPublicModelStatus(ctx context.Context, now tim
 
 	return &PublicModelStatusResponse{
 		BrandName:       brandName,
-		Frequency:       probeSetting.Frequency,
+		Range:           activeRange,
+		DefaultRange:    defaultRange,
 		IntervalMinutes: intervalMinutes,
 		RangeMinutes:    rangeMinutes,
 		UpdatedAt:       now,

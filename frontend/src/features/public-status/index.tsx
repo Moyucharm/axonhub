@@ -6,7 +6,7 @@
 //   frontend/src/features/public-status/data/summary.ts
 //   frontend/src/features/public-status/components/public-status-header.tsx
 //   frontend/src/features/public-status/components/model-status-row.tsx
-//   frontend/src/features/public-status/components/public-status-ordering-dialog.tsx
+//   frontend/src/features/public-status/components/public-status-settings-dialog.tsx
 //   frontend/src/locales/en/publicStatus.json
 //   frontend/src/locales/zh-CN/publicStatus.json
 // 遵循的 Rules:
@@ -15,10 +15,17 @@
 //   .agents/rules/frontend-ui.md
 // 注意事项:
 //   此页面在无登录态下运行，页面加载与刷新不得调用依赖 JWT 的管理端 GraphQL 接口。
-//   顶栏控制台入口与工具栏排序按钮仅在本地存在未过期登录 token（及对应写权限）时展示，未登录访客不可见。
+//   顶栏控制台入口与工具栏设置按钮仅在本地存在未过期登录 token（及对应写权限）时展示，未登录访客不可见。
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { IconArrowDown, IconArrowUp, IconArrowsSort, IconArrowsUpDown, IconRefresh } from '@tabler/icons-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  IconArrowDown,
+  IconArrowUp,
+  IconArrowsUpDown,
+  IconClock,
+  IconRefresh,
+  IconSettings,
+} from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { ACCESS_TOKEN, USER_INFO, getUserFromStorage, useAuthStore, type AuthUser } from '@/stores/authStore';
 import { getHiddenNavItems } from '@/stores/sidebarPrefsStore';
@@ -27,12 +34,13 @@ import { cn } from '@/lib/utils';
 import { useDebounce } from '@/hooks/use-debounce';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TableSkeleton } from '@/components/ui/table-skeleton';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { ModelStatusRow } from './components/model-status-row';
 import { PublicStatusHeader } from './components/public-status-header';
-import { PublicStatusOrderingDialog } from './components/public-status-ordering-dialog';
+import { PublicStatusSettingsDialog, type PublicStatusSettingsSavedEvent } from './components/public-status-settings-dialog';
 import { usePublicModelStatus } from './data/public-status';
 import {
   hasActiveLocalSessionToken,
@@ -40,16 +48,19 @@ import {
   resolveConsoleLandingPath,
 } from './data/session';
 import {
+  PUBLIC_STATUS_RANGES,
   cyclePublicStatusSort,
   sortPublicModelEntries,
   summarizeModelAvailability,
   type PublicModelAvailability,
+  type PublicStatusRange,
   type PublicStatusSortField,
   type PublicStatusSortState,
 } from './data/summary';
 
 const COLUMN_COUNT = 9;
 const EMPTY_MODELS: PublicModelAvailability[] = [];
+const MIN_REFRESH_SPIN_MS = 600;
 
 function readLocalAccessToken(fallbackToken: string): string {
   try {
@@ -69,10 +80,10 @@ function readLocalSessionUser(fallbackUser: AuthUser | null): AuthUser | null {
 
 interface LocalPublicStatusAccess {
   consolePath: string | null;
-  canReorder: boolean;
+  canManage: boolean;
 }
 
-// Client-only session check so /status shows console/order actions only for signed-in users without auth requests.
+// Client-only session check so /status shows console/settings actions only for signed-in users without auth requests.
 function useLocalPublicStatusAccess(): LocalPublicStatusAccess {
   const storeToken = useAuthStore((state) => state.auth.accessToken);
   const storeUser = useAuthStore((state) => state.auth.user);
@@ -80,12 +91,12 @@ function useLocalPublicStatusAccess(): LocalPublicStatusAccess {
   const readAccess = useCallback((): LocalPublicStatusAccess => {
     const hasLocalSession = hasActiveLocalSessionToken(readLocalAccessToken(storeToken));
     if (!hasLocalSession) {
-      return { consolePath: null, canReorder: false };
+      return { consolePath: null, canManage: false };
     }
     const user = readLocalSessionUser(storeUser);
     return {
       consolePath: resolveConsoleLandingPath(user, getHiddenNavItems(), pickFallbackNavUrl),
-      canReorder: hasLocalWriteChannelsScope(user),
+      canManage: hasLocalWriteChannelsScope(user),
     };
   }, [storeToken, storeUser]);
 
@@ -172,25 +183,50 @@ function SortableTableHead({ field, label, sort, onSort, align = 'left', classNa
 
 export default function PublicStatusPage() {
   const { t } = useTranslation();
-  const { consolePath, canReorder } = useLocalPublicStatusAccess();
-  const { data, isLoading, isFetching, error, refetch } = usePublicModelStatus();
+  const { consolePath, canManage } = useLocalPublicStatusAccess();
+  const [selectedRange, setSelectedRange] = useState<PublicStatusRange | undefined>(undefined);
+  const { data, isLoading, isFetching, error, refetch } = usePublicModelStatus({ range: selectedRange });
   const [searchQuery, setSearchQuery] = useState('');
   const [sort, setSort] = useState<PublicStatusSortState | null>(null);
-  const [orderingOpen, setOrderingOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+  const refreshTimerRef = useRef<number | null>(null);
   const debouncedSearch = useDebounce(searchQuery.trim().toLowerCase(), 200);
 
   const brandName = data?.brandName || 'AxonHub';
   const models = data?.models ?? EMPTY_MODELS;
+  const activeRange: PublicStatusRange = selectedRange ?? data?.range ?? data?.defaultRange ?? '6h';
+  const isRefreshSpinning = isFetching || isManualRefreshing;
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleRefresh = useCallback(() => {
+    setIsManualRefreshing(true);
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+    }
+    refreshTimerRef.current = window.setTimeout(() => {
+      setIsManualRefreshing(false);
+      refreshTimerRef.current = null;
+    }, MIN_REFRESH_SPIN_MS);
+    void refetch();
+  }, [refetch]);
 
   useEffect(() => {
     document.title = `${brandName} · ${t('publicStatus.title')}`;
   }, [brandName, t]);
 
   useEffect(() => {
-    if (!canReorder) {
-      setOrderingOpen(false);
+    if (!canManage) {
+      setSettingsOpen(false);
     }
-  }, [canReorder]);
+  }, [canManage]);
 
   const summarizedModels = useMemo(
     () =>
@@ -218,6 +254,15 @@ export default function PublicStatusPage() {
     setSort((current) => cyclePublicStatusSort(current, field));
   }, []);
 
+  const handleSettingsSaved = useCallback(({ rangeChanged, orderChanged }: PublicStatusSettingsSavedEvent) => {
+    if (rangeChanged) {
+      setSelectedRange(undefined);
+    }
+    if (orderChanged) {
+      setSort(null);
+    }
+  }, []);
+
   return (
     <TooltipProvider delayDuration={150}>
       <div className='bg-background text-foreground min-h-screen'>
@@ -237,17 +282,42 @@ export default function PublicStatusPage() {
               )}
             </div>
 
-            <div className='flex items-center gap-2'>
-              {canReorder && !error && (
+            <div className='flex flex-wrap items-center gap-2'>
+              {!error && (
+                <Select
+                  value={activeRange}
+                  onValueChange={(value) => setSelectedRange(value as PublicStatusRange)}
+                  disabled={!data}
+                >
+                  <SelectTrigger
+                    size='sm'
+                    aria-label={t('publicStatus.range.label')}
+                    className='bg-background hover:bg-accent/50 h-8 w-auto gap-1.5 px-2.5 text-xs font-medium'
+                  >
+                    <IconClock className='text-muted-foreground h-3.5 w-3.5 shrink-0' />
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align='end'>
+                    {PUBLIC_STATUS_RANGES.map((rangeOption) => (
+                      <SelectItem key={rangeOption} value={rangeOption} className='text-xs'>
+                        {t(`publicStatus.range.${rangeOption}`)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+
+              {canManage && !error && (
                 <Button
                   type='button'
                   variant='outline'
                   size='sm'
-                  onClick={() => setOrderingOpen(true)}
+                  onClick={() => setSettingsOpen(true)}
+                  disabled={!data}
                   className='h-8 gap-1.5 px-2.5 text-xs'
                 >
-                  <IconArrowsSort className='h-3.5 w-3.5' />
-                  <span>{t('publicStatus.ordering.button')}</span>
+                  <IconSettings className='h-3.5 w-3.5' />
+                  <span>{t('publicStatus.settings.button')}</span>
                 </Button>
               )}
 
@@ -255,11 +325,11 @@ export default function PublicStatusPage() {
                 type='button'
                 variant='outline'
                 size='sm'
-                onClick={() => void refetch()}
-                disabled={isFetching}
+                onClick={handleRefresh}
+                disabled={isRefreshSpinning}
                 className='h-8 gap-1.5 px-2.5 text-xs'
               >
-                <IconRefresh className={cn('h-3.5 w-3.5', isFetching && 'animate-spin')} />
+                <IconRefresh className={cn('h-3.5 w-3.5', isRefreshSpinning && 'animate-spin [animation-duration:600ms]')} />
                 <span>{t('publicStatus.refresh')}</span>
               </Button>
             </div>
@@ -346,7 +416,12 @@ export default function PublicStatusPage() {
                       <TableSkeleton rows={6} columns={COLUMN_COUNT} />
                     ) : visibleModels.length > 0 ? (
                       visibleModels.map(({ item, summary }) => (
-                        <ModelStatusRow key={item.modelId} item={item} summary={summary} />
+                        <ModelStatusRow
+                          key={item.modelId}
+                          item={item}
+                          summary={summary}
+                          intervalMinutes={data?.intervalMinutes}
+                        />
                       ))
                     ) : (
                       <TableRow className='!bg-[var(--table-background)]'>
@@ -365,11 +440,11 @@ export default function PublicStatusPage() {
         </main>
       </div>
 
-      {canReorder && (
-        <PublicStatusOrderingDialog
-          open={orderingOpen}
-          onOpenChange={setOrderingOpen}
-          onSaved={() => setSort(null)}
+      {canManage && (
+        <PublicStatusSettingsDialog
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          onSaved={handleSettingsSaved}
         />
       )}
     </TooltipProvider>

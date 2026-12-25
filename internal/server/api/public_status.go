@@ -12,6 +12,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/fx"
@@ -38,7 +39,17 @@ func NewPublicStatusHandlers(params PublicStatusHandlersParams) *PublicStatusHan
 
 // GetModelStatus returns sanitized model availability time-series for the public /status page.
 func (h *PublicStatusHandlers) GetModelStatus(c *gin.Context) {
-	resp, err := h.ModelProbeService.GetPublicModelStatus(c.Request.Context())
+	var requestedRange biz.PublicStatusRange
+	if rawRange := strings.TrimSpace(c.Query("range")); rawRange != "" {
+		parsed, ok := biz.ParsePublicStatusRange(rawRange)
+		if !ok {
+			JSONError(c, http.StatusBadRequest, errors.New("invalid range parameter; allowed values: 1h, 6h, 12h, 24h, 3d"))
+			return
+		}
+		requestedRange = parsed
+	}
+
+	resp, err := h.ModelProbeService.GetPublicModelStatus(c.Request.Context(), requestedRange)
 	if err != nil {
 		log.Error(c.Request.Context(), "Failed to query public model status", log.Cause(err))
 		JSONError(c, http.StatusInternalServerError, errors.New("Failed to query public model status"))

@@ -35,7 +35,7 @@
   "models.actions.settings": "设置",
   "models.actions.detectUnassociated": "检测未关联",
   "models.actions.publicStatusPage": "公开状态页",
-  "models.actions.publicStatusOrdering": "状态页排序",
+  "models.actions.publicStatusOrdering": "状态页设置",
   "models.filters.filterByName": "按名称或模型 ID 筛选...",
   "models.fields.developer": "开发者",
   "models.fields.selectDeveloper": "选择开发者",

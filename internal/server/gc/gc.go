@@ -233,13 +233,14 @@ func (w *Worker) runCleanup(ctx context.Context, manual bool, manualDays map[str
 			log.Int("cleanup_days", 3))
 	}
 
-	err = w.cleanupModelProbes(ctx, 3)
+	const modelProbeCleanupDays = 4
+	err = w.cleanupModelProbes(ctx, modelProbeCleanupDays)
 	if err != nil {
 		log.Error(ctx, "Failed to cleanup model probes",
 			log.Cause(err))
 	} else {
 		log.Info(ctx, "Successfully cleaned up model probes",
-			log.Int("cleanup_days", 3))
+			log.Int("cleanup_days", modelProbeCleanupDays))
 	}
 
 	if err := w.cleanupRequestBodyChunks(ctx); err != nil {

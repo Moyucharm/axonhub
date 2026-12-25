@@ -2,7 +2,7 @@
 // 关联文件:
 //   frontend/src/features/public-status/data/public-status.ts
 //   frontend/src/features/public-status/components/model-availability-bar.tsx
-//   frontend/src/features/public-status/components/public-status-ordering-dialog.tsx
+//   frontend/src/features/public-status/components/public-status-settings-dialog.tsx
 //   frontend/src/features/public-status/index.tsx
 // 遵循的 Rules:
 //   .agents/rules/frontend-general.md
@@ -27,9 +27,37 @@ export interface PublicModelAvailability {
   points: ModelProbePoint[];
 }
 
+export type PublicStatusRange = '1h' | '6h' | '12h' | '24h' | '3d';
+export type PublicStatusRangeGraphQL =
+  | 'ONE_HOUR'
+  | 'SIX_HOURS'
+  | 'TWELVE_HOURS'
+  | 'TWENTY_FOUR_HOURS'
+  | 'THREE_DAYS';
+
+export const PUBLIC_STATUS_RANGES: readonly PublicStatusRange[] = ['1h', '6h', '12h', '24h', '3d'];
+
+export function publicStatusRangeToGraphQLEnum(range: PublicStatusRange): PublicStatusRangeGraphQL {
+  switch (range) {
+    case '1h':
+      return 'ONE_HOUR';
+    case '6h':
+      return 'SIX_HOURS';
+    case '12h':
+      return 'TWELVE_HOURS';
+    case '24h':
+      return 'TWENTY_FOUR_HOURS';
+    case '3d':
+      return 'THREE_DAYS';
+    default:
+      return 'SIX_HOURS';
+  }
+}
+
 export interface PublicModelStatusResponse {
   brandName: string;
-  frequency: string;
+  range: PublicStatusRange;
+  defaultRange: PublicStatusRange;
   intervalMinutes: number;
   rangeMinutes: number;
   updatedAt: string;
@@ -213,4 +241,36 @@ export function compareDefaultPublicModelOrder(a: PublicModelAvailability, b: Pu
     return a.modelId < b.modelId ? -1 : 1;
   }
   return 0;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formatMonthDay(date: Date): string {
+  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+function formatHourMinute(date: Date): string {
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+// Format a probe bucket's covered local time span [timestamp - interval, timestamp].
+export function formatProbeBucketRange(timestampSec: number, intervalMinutes?: number): string {
+  const end = new Date(timestampSec * 1000);
+  const endDay = formatMonthDay(end);
+  const endTime = formatHourMinute(end);
+
+  if (!intervalMinutes || intervalMinutes <= 0) {
+    return `${endDay} ${endTime}`;
+  }
+
+  const start = new Date((timestampSec - intervalMinutes * 60) * 1000);
+  const startDay = formatMonthDay(start);
+  const startTime = formatHourMinute(start);
+
+  if (startDay === endDay) {
+    return `${startDay} ${startTime}–${endTime}`;
+  }
+  return `${startDay} ${startTime}–${endDay} ${endTime}`;
 }
