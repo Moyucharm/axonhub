@@ -13,10 +13,16 @@
 | 对比基准 | 官方发行 tag `v1.0.0-rc.6`（`8f550466`，2026-12-13） |
 | 当前整合基线提交 | `8f550466` fix(llm): accept the data URL base64 token in any case (#3209) |
 | 上次 unstable 例外 | `upstream-tmp/unstable`（`a037c0bf`，2026-08-27；其后 62 个提交现已由 beta8～beta10 正式发行覆盖） |
-| 自用版本号 | `v1.0.0-rc.6+azusa.v0.6.16` |
-| 上次已发布版本 | `v1.0.0-rc.6+azusa.v0.6.15`（`b4242d00`，合并提交 `05de04f9`） |
+| 自用版本号 | `v1.0.0-rc.6+azusa.v0.6.17` |
+| 上次已发布版本 | `v1.0.0-rc.6+azusa.v0.6.16`（`dcf6ed24`，合并提交 `05de04f9`） |
 
-### 当前发布 `v1.0.0-rc.6+azusa.v0.6.16`：公开模型状态页、模型卡多入口别名与测试场指纹检测
+### 当前发布 `v1.0.0-rc.6+azusa.v0.6.17`：`weight-adaptive` 会话级降级粘性与同权重随机初始路由
+
+- 官方基线仍为 [rc.6](https://github.com/looplj/axonhub/releases/tag/v1.0.0-rc.6)（`8f550466`），期间上游无新 release tag。
+- 含 `54430d44`（严格限定在 `weight-adaptive` 策略内：为无显式 `Trace`/`Thread` 或混模型 Trace 的对话请求补充作用域化的降级粘性键与 30 分钟滑动缓存，防止同权重多渠道在无报错情况下中途切换导致缓存熔断；新会话同权重候选按每次排序随机打散并严格保留权重分层与优先组次序；支持 Responses `previous_response_id` 续接原渠道固定、隔离每请求粘性槽位与 `ForkRequest` 隔离，并跳过强制单渠道选择器的粘性污染），详见 §3.27。
+- 不涉及数据库 schema 或迁移变更；通过 `docker-selfhosted.yml` 构建推送 `ghcr.io/moyucharm/axonhub:v1.0.0-rc.6_azusa.v0.6.17` 与 `latest`（非 `weight-adaptive` 策略零行为变更）。
+
+### 上次已发布 `v1.0.0-rc.6+azusa.v0.6.16`：公开模型状态页、模型卡多入口别名与测试场指纹检测
 
 - 官方基线仍为 [rc.6](https://github.com/looplj/axonhub/releases/tag/v1.0.0-rc.6)（`8f550466`），期间上游无新 release tag。
 - 含 `01dd56aa`（`weight-adaptive` 冷却按渠道实际模型追踪）、`1b2805bb`/`7655592c`/`e7600df3`（公开模型可用性状态页、独立 5 分钟被动探测表 `model_probes`、混合自动发现与统一设置）、`a739b38c`（模型卡多入口别名 `settings.aliases`）、`ef82ef56`（测试场 Dubias 模型指纹检测）及 `7141282e`（锁序、缓存重载、SQL 热度预聚合、备份别名互换与前端表单/状态加固），详见 §3.27–§3.30。
@@ -471,7 +477,11 @@ git diff upstream/v1.0.0-rc.6 自用 --stat
 
 - **调度与冷却语义**：新增 `weight-adaptive` 策略，以渠道权重为健康态排序优先级（健康层固定 3000 分，冷却层落在 `(0, 500]`，均严格高于限流耗尽惩罚 `-10000`）。仅在离开失败渠道或耗尽重试时提交渠道-模型粒度退避冷却（`1m → 2m → 4m → 8m → 15m` 封顶，30 分钟空闲自动重置），冷却期内并发老会话不重复叠加阶梯；冷却到期后由新会话以单飞试探租约探测恢复，老会话继续遵循粘性策略。
 - **覆盖范围与前端**：后端接入对话编排器、Realtime、Responses 健康记录与测试器，并支持系统级/模型级/API Key 模板与 Profile 配置项及中英文文案。`01dd56aa` 补齐按渠道实际模型粒度追踪冷却键。
-- **验证**：`go test ./internal/objects ./internal/server/orchestrator`、`go test ./internal/server/biz -run 'RetryPolicy|LoadBalancer|System'` 及前端单测（652 通过、1 跳过）全部通过。
+- **降级会话粘性与同权重随机初始路由（`54430d44`）**：仅在 `weight-adaptive` 策略生效（不改动其他策略或通用渠道排序）：
+  - `Trace`/`Thread` 缺失或指向其他模型渠道时，按 `(project, apiKey/user, model)` 作用域推导稳定粘性键（优先显式 `prompt_cache_key`，其次前导系统/首轮用户消息前缀指纹；兼容字符串与 multipart text 并忽略 `CacheControl`），以独立每请求 `stickyKeySlot`（`ForkRequest` 自动隔离）及 `axonhub:routing:previous-channel:v1:sticky:<hash>`（30 分钟滑动 TTL，客户端取消保留，执行后终态失败才清理且 `ChannelID==0` 不误删）保持多轮会话粘性；强制单渠道选择器（Playground/测试器/指纹检测）跳过降级粘性读写。
+  - Responses `previous_response_id` 续接无显式 `prompt_cache_key` 时跳过增量消息哈希，并在 `weight-adaptive` 中提前固定原属渠道（有状态续接强制保底不被随机截断，完整历史续接按粘性策略复用原渠道并保留同行回退）。
+  - 同分同权重健康候选在初始路由时按每次排序随机打散（高权重仍严格优先于低权重，冷却层优先尊重关联优先级），避免固定顺序偏向或因渠道重载顺序变化导致突发漂移。
+- **验证**：`go test -race ./internal/contexts/...`、`go test -race ./internal/server/biz -run 'Sticky|PreviousChannel'`、`go test ./internal/server/orchestrator/...` 及新增 `-race` 专项回归全部通过。
 
 ### 3.28 公开模型可用性状态页与混合自动发现（`1b2805bb`、`7655592c`、`e7600df3`、`7141282e`）
 
@@ -489,7 +499,7 @@ git diff upstream/v1.0.0-rc.6 自用 --stat
 
 ## 4. 官方差异 — 相对官方发行 tag v1.0.0-rc.6
 
-本次从 `自用@717f5d21` 整合官方 `v1.0.0-rc.6@8f550466`（合并提交 `05de04f9`）。取舍见 §2.12，64 个发行提交见附录 G；整合后发布 `v1.0.0-rc.6+azusa.v0.6.15`（`b4242d00`），本轮基于同一官方基线发布 `v1.0.0-rc.6+azusa.v0.6.16`。
+本次从 `自用@717f5d21` 整合官方 `v1.0.0-rc.6@8f550466`（合并提交 `05de04f9`）。取舍见 §2.12，64 个发行提交见附录 G；整合后发布 `v1.0.0-rc.6+azusa.v0.6.15`（`b4242d00`）与 `v1.0.0-rc.6+azusa.v0.6.16`（`dcf6ed24`），本轮基于同一官方基线发布 `v1.0.0-rc.6+azusa.v0.6.17`。
 
 rc.5 记录：当时从 `自用@253794a3`（保留 `441acd63`，回退 `bfa1476f`）整合官方 `v1.0.0-rc.5@32e476e1`，取舍见 §2.11，71 个正式发行提交见附录 F。整合提交 `e423cdc9`，后续自用版本为 `v1.0.0-rc.5+azusa.v0.6.14`。
 
@@ -540,7 +550,7 @@ beta10 记录：本次合并前 `自用` HEAD 为 `14f27870`。官方 `v1.0.0-be
 - **增强部分**：`azusa.v0.x` 为 build metadata（SemVer 规范中不参与版本比较），保证官方发布新版本时更新检查始终正确。
 - **递增规则**：自用功能/修复发版的增强号及幅度由用户决定，没有固定步长；纯跟进官方发行且没有新增自用功能时，可以保留增强号（2026-11-15 本次方案）。正式发布时 VERSION 与完整同名 git tag 对齐；未提交整合可先更新 VERSION，不据此自动创建 tag。
 - **跨官方版本（2026-10-09 定，2026-11-15 补充）**：增强号**不归零**；可按用户批准保留或继续递增。完整版本已因官方部分改变，Docker 新版本标签不冲突，SemVer 忽略 `+azusa` 元数据。
-- **上次发布状态**：`2026-12-23` 发布 `v1.0.0-rc.6+azusa.v0.6.15`（`b4242d00`，整合提交 `05de04f9`，含 `weight-adaptive` 策略 `b7219135`，基线 `v1.0.0-rc.6@8f550466`），同名 tag 已推送，`docker-selfhosted.yml`（Run `51296794976`）构建成功并发布 `ghcr.io/moyucharm/axonhub:v1.0.0-rc.6_azusa.v0.6.15` 和 `latest`（同一 digest `sha256:ba3d1d84e0774e038d3725090b04872e39131e72345f2b2c04be687656b5a37c`）。此前一轮为 `2026-12-12` 的 `v1.0.0-rc.5+azusa.v0.6.14`（`91c633d3`）。
+- **上次发布状态**：`2026-12-26` 发布 `v1.0.0-rc.6+azusa.v0.6.16`（`dcf6ed24`，整合提交 `05de04f9`，含公开模型状态页、模型卡多入口别名与 Dubias 指纹检测，基线 `v1.0.0-rc.6@8f550466`），同名 tag 已推送，`docker-selfhosted.yml` 构建成功并发布 `ghcr.io/moyucharm/axonhub:v1.0.0-rc.6_azusa.v0.6.16` 和 `latest`（digest `sha256:4c1486a5cda9a4b1fe93f3a2a67863ef8497232fed827f007b7a5812698b7bef`）。此前一轮为 `2026-12-23` 的 `v1.0.0-rc.6+azusa.v0.6.15`（`b4242d00`，Run `51296794976`）。
 
 ### 官方新发行版发布时的升级流程
 
