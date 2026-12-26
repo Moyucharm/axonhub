@@ -36,6 +36,7 @@ import {
   referencePriceFields,
   buildModelSettings,
   normalizeModelAliases,
+  sanitizeModelAliasesInput,
   updateModelInputSchema,
 } from '../data/schema';
 
@@ -380,7 +381,7 @@ export function ModelsActionDialog() {
                         <FormControl>
                           <TagsInput
                             value={field.value ?? []}
-                            onChange={(tags) => field.onChange(normalizeModelAliases(tags, form.getValues('modelID')))}
+                            onChange={(tags) => field.onChange(sanitizeModelAliasesInput(tags, form.getValues('modelID')))}
                             placeholder={t('models.fields.aliasesPlaceholder')}
                             data-testid='model-aliases-input'
                           />

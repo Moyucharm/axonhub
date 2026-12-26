@@ -161,9 +161,6 @@ func (r *mutationResolver) UpdatePublicStatusSettings(ctx context.Context, input
 	}
 
 	return authz.RunAsHost(ctx, client, "update-public-status-settings", func(hostCtx context.Context) (*biz.PublicStatusSettings, error) {
-		if tx := ent.TxFromContext(ctx); tx != nil {
-			hostCtx = ent.NewTxContext(hostCtx, tx)
-		}
 		if input.DefaultRange != nil {
 			if err := r.systemService.SetPublicStatusDefaultRange(hostCtx, *input.DefaultRange); err != nil {
 				return nil, fmt.Errorf("failed to update public status default range: %w", err)
@@ -320,9 +317,6 @@ func (r *queryResolver) PublicStatusSettings(ctx context.Context) (*biz.PublicSt
 	}
 
 	return authz.RunAsHost(ctx, client, "read-public-status-settings", func(hostCtx context.Context) (*biz.PublicStatusSettings, error) {
-		if tx := ent.TxFromContext(ctx); tx != nil {
-			hostCtx = ent.NewTxContext(hostCtx, tx)
-		}
 		return r.systemService.PublicStatusSettings(hostCtx)
 	})
 }

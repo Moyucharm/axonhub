@@ -1,11 +1,39 @@
 package objects
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 const (
 	MaxModelAliases     = 50
 	MaxModelAliasLength = 256
 )
+
+// ValidateModelAliases checks alias length, forbidden control characters, and unique alias count limits.
+func ValidateModelAliases(aliases []string) error {
+	if len(aliases) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(aliases))
+	for _, raw := range aliases {
+		alias := strings.TrimSpace(raw)
+		if alias == "" {
+			continue
+		}
+		if len(alias) > MaxModelAliasLength {
+			return fmt.Errorf("model alias %q exceeds max length %d", alias, MaxModelAliasLength)
+		}
+		if strings.ContainsAny(alias, "\r\n\x00") {
+			return fmt.Errorf("model alias %q contains invalid control characters", alias)
+		}
+		seen[alias] = struct{}{}
+	}
+	if len(seen) > MaxModelAliases {
+		return fmt.Errorf("model aliases exceed max count %d", MaxModelAliases)
+	}
+	return nil
+}
 
 type ModelCardReasoning struct {
 	Supported bool `json:"supported"`

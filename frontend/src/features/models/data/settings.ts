@@ -19,7 +19,9 @@ export interface ModelSettingsShape<TAssociation = unknown> {
 export const MAX_MODEL_ALIASES = 50;
 export const MAX_MODEL_ALIAS_LENGTH = 256;
 
-export function normalizeModelAliases(raw?: string[] | null, primaryModelID?: string | null): string[] {
+// Trims, removes empty/primary entries, and deduplicates without silently truncating length/count
+// so interactive form validation (Zod) can surface explicit errors to the user.
+export function sanitizeModelAliasesInput(raw?: string[] | null, primaryModelID?: string | null): string[] {
   if (!raw || raw.length === 0) {
     return [];
   }
@@ -28,16 +30,19 @@ export function normalizeModelAliases(raw?: string[] | null, primaryModelID?: st
   const result: string[] = [];
   for (const item of raw) {
     const alias = item.trim();
-    if (!alias || alias === primary || alias.length > MAX_MODEL_ALIAS_LENGTH || seen.has(alias)) {
+    if (!alias || alias === primary || seen.has(alias)) {
       continue;
     }
     seen.add(alias);
     result.push(alias);
-    if (result.length >= MAX_MODEL_ALIASES) {
-      break;
-    }
   }
   return result;
+}
+
+export function normalizeModelAliases(raw?: string[] | null, primaryModelID?: string | null): string[] {
+  return sanitizeModelAliasesInput(raw, primaryModelID)
+    .filter((alias) => alias.length <= MAX_MODEL_ALIAS_LENGTH)
+    .slice(0, MAX_MODEL_ALIASES);
 }
 
 export function normalizeModelRoutingPolicyValue(value?: string | null): string {

@@ -315,6 +315,20 @@ export function compareDefaultPublicModelOrder(a: PublicModelAvailability, b: Pu
   return 0;
 }
 
+// Hides an auto model in the current draft and prunes any redirect rules referencing it
+// (either as source or target) so hiding a merge target never leaves dangling redirect rules.
+export function hideAutoModelInDraft(auto: PublicStatusAutoConfig, modelId: string): PublicStatusAutoConfig {
+  const excludedModels = auto.excludedModels.includes(modelId)
+    ? auto.excludedModels
+    : [...auto.excludedModels, modelId].sort();
+  const aliasRedirects = auto.aliasRedirects.filter((rule) => rule.from !== modelId && rule.to !== modelId);
+  return {
+    ...auto,
+    excludedModels,
+    aliasRedirects,
+  };
+}
+
 // Filters out auto models that are excluded or merged in the current draft without mutating source items,
 // so undoing hide/merge before saving restores the row cleanly in place.
 export function filterVisibleDraftModels(

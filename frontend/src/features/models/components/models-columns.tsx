@@ -64,11 +64,12 @@ function PublicStatusPageCell({ row }: { row: Row<Model> }) {
         input: {
           settings: buildModelSettings(model.settings, { publicAvailabilityEnabled: !isPublic }),
         },
+        expectedVersion: model.editVersion,
       });
     } catch (_error) {
       // Error is handled by mutation
     }
-  }, [isArchived, isPublic, model.id, model.settings, updateModel]);
+  }, [isArchived, isPublic, model.editVersion, model.id, model.settings, updateModel]);
 
   if (!canWriteSystemModels) {
     return (

@@ -15,7 +15,9 @@ export function decodeJwtClaims(token: string): Record<string, unknown> | null {
 
   try {
     const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const decoded = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '='));
+    const binary = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '='));
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const decoded = new TextDecoder('utf-8').decode(bytes);
     const claims: unknown = JSON.parse(decoded);
     return typeof claims === 'object' && claims !== null ? (claims as Record<string, unknown>) : null;
   } catch {

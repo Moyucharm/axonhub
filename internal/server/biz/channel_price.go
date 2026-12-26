@@ -382,25 +382,7 @@ func (svc *ChannelService) resolveChannelModelPriceTemplates(
 		return nil, fmt.Errorf("failed to query model prices from model library: %w", err)
 	}
 
-	modelsByID := make(map[string]*ent.Model, len(catalogModels))
-	for _, catalogModel := range catalogModels {
-		if catalogModel == nil {
-			continue
-		}
-		if id := strings.TrimSpace(catalogModel.ModelID); id != "" {
-			modelsByID[id] = catalogModel
-		}
-	}
-	for _, catalogModel := range catalogModels {
-		if catalogModel == nil {
-			continue
-		}
-		for _, alias := range catalogModel.Settings.NormalizedAliases(catalogModel.ModelID) {
-			if _, exists := modelsByID[alias]; !exists {
-				modelsByID[alias] = catalogModel
-			}
-		}
-	}
+	modelsByID := IndexModelsByEntryID(catalogModels)
 
 	templates := make([]channelModelPriceTemplate, 0, len(modelsByID))
 	for _, modelID := range modelIDs {

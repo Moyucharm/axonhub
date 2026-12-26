@@ -4,32 +4,35 @@ import { useLanguage } from '@/hooks/useLanguage';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 
-const languages = [
+const LANGUAGES = [
   { code: 'en', name: 'English' },
   { code: 'zh', name: '中文' },
-];
+] as const;
 
-export function LanguageSwitch() {
-  const { currentLanguage, changeLanguage, isUpdating } = useLanguage();
+interface LanguageSwitchMenuProps {
+  currentLanguage: string;
+  onSelect: (code: string) => void;
+  disabled?: boolean;
+}
+
+function LanguageSwitchMenu({ currentLanguage, onSelect, disabled }: LanguageSwitchMenuProps) {
   const { t } = useTranslation();
 
-  const currentLanguageInfo = languages.find((lang) => lang.code === currentLanguage) || languages[0];
-
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <Button variant='ghost' size='sm' className='h-8 w-8 px-0' disabled={isUpdating}>
+        <Button variant='ghost' size='sm' className='h-8 w-8 px-0' disabled={disabled}>
           <IconLanguage className='h-4 w-4' />
           <span className='sr-only'>{t('language.toggle')}</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align='end'>
-        {languages.map((language) => (
+        {LANGUAGES.map((language) => (
           <DropdownMenuItem
             key={language.code}
-            onClick={() => changeLanguage(language.code)}
+            onClick={() => onSelect(language.code)}
             className={currentLanguage === language.code ? 'bg-accent' : ''}
-            disabled={isUpdating}
+            disabled={disabled}
           >
             {language.name}
           </DropdownMenuItem>
@@ -37,4 +40,33 @@ export function LanguageSwitch() {
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+function LocalLanguageSwitch() {
+  const { i18n } = useTranslation();
+  const currentLanguage = i18n.language?.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+
+  return (
+    <LanguageSwitchMenu
+      currentLanguage={currentLanguage}
+      onSelect={(code) => {
+        void i18n.changeLanguage(code);
+      }}
+    />
+  );
+}
+
+function AuthenticatedLanguageSwitch() {
+  const { currentLanguage, changeLanguage, isUpdating } = useLanguage();
+
+  return <LanguageSwitchMenu currentLanguage={currentLanguage} onSelect={changeLanguage} disabled={isUpdating} />;
+}
+
+export interface LanguageSwitchProps {
+  /** Only change client-side i18n without calling authenticated user profile mutations. */
+  localOnly?: boolean;
+}
+
+export function LanguageSwitch({ localOnly = false }: LanguageSwitchProps = {}) {
+  return localOnly ? <LocalLanguageSwitch /> : <AuthenticatedLanguageSwitch />;
 }

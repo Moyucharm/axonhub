@@ -78,14 +78,13 @@ func TestPublicStatusSettings_AuthorizationAndPersistence(t *testing.T) {
 		ModelOrder:   []string{" gpt-b ", "gpt-a", "gpt-b", ""},
 		Auto: &biz.PublicStatusAutoConfig{
 			Enabled:        true,
-			MaxModels:      999,
+			MaxModels:      biz.MaxPublicStatusAutoMaxModels,
 			MinRequests:    5,
 			ExcludedModels: []string{"OpenAI/GPT-5.6-Sol", "gpt-5.6-sol", " "},
 			AliasRedirects: []biz.PublicStatusAliasRedirect{
 				{From: "anthropic/sonnet-4.6", To: "claude-sonnet-4-6"},
 				{From: "self", To: "openai/self"},
 				{From: "a", To: "b"},
-				{From: "b", To: "a"},
 			},
 		},
 	})
@@ -98,8 +97,62 @@ func TestPublicStatusSettings_AuthorizationAndPersistence(t *testing.T) {
 	require.Equal(t, []string{"gpt-5.6-sol"}, updated.Auto.ExcludedModels)
 	require.Equal(t, []biz.PublicStatusAliasRedirect{
 		{From: "a", To: "b"},
+		{From: "self", To: "openai/self"},
 		{From: "sonnet-4.6", To: "claude-sonnet-4-6"},
 	}, updated.Auto.AliasRedirects)
+
+	// 3b. Out-of-range limits, true self-redirects, cycles, and excessive modelOrder MUST fail explicitly.
+	_, err = mutation.UpdatePublicStatusSettings(editorCtx, biz.UpdatePublicStatusSettingsInput{
+		Auto: &biz.PublicStatusAutoConfig{
+			Enabled:     true,
+			MaxModels:   999,
+			MinRequests: 5,
+		},
+	})
+	require.Error(t, err)
+
+	_, err = mutation.UpdatePublicStatusSettings(editorCtx, biz.UpdatePublicStatusSettingsInput{
+		Auto: &biz.PublicStatusAutoConfig{
+			Enabled:     true,
+			MaxModels:   10,
+			MinRequests: 0,
+		},
+	})
+	require.Error(t, err)
+
+	_, err = mutation.UpdatePublicStatusSettings(editorCtx, biz.UpdatePublicStatusSettingsInput{
+		Auto: &biz.PublicStatusAutoConfig{
+			Enabled:     true,
+			MaxModels:   10,
+			MinRequests: 5,
+			AliasRedirects: []biz.PublicStatusAliasRedirect{
+				{From: "self", To: "self"},
+			},
+		},
+	})
+	require.Error(t, err)
+
+	_, err = mutation.UpdatePublicStatusSettings(editorCtx, biz.UpdatePublicStatusSettingsInput{
+		Auto: &biz.PublicStatusAutoConfig{
+			Enabled:     true,
+			MaxModels:   10,
+			MinRequests: 5,
+			AliasRedirects: []biz.PublicStatusAliasRedirect{
+				{From: "a", To: "b"},
+				{From: "b", To: "a"},
+			},
+		},
+	})
+	require.Error(t, err)
+
+	tooManyOrder := make([]string, biz.MaxPublicStatusModelOrder+1)
+	for i := range tooManyOrder {
+		tooManyOrder[i] = "m-" + string(rune('a'+i%26)) + "-" + lo.RandomString(6, lo.LowerCaseLettersCharset)
+	}
+	_, err = mutation.UpdatePublicStatusSettings(editorCtx, biz.UpdatePublicStatusSettingsInput{
+		ModelOrder: tooManyOrder,
+	})
+	require.Error(t, err)
 
 	// 4. Partial update (only defaultRange) must NOT overwrite existing modelOrder or auto config.
 	ownerCtx := contexts.WithUser(baseCtx, &ent.User{

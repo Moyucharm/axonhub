@@ -684,7 +684,7 @@ func (w *Worker) cleanupModelProbes(ctx context.Context, cleanupDays int) error 
 	result, err := w.deleteInBatches(ctx, func() (int, error) {
 		ids, err := w.Ent.ModelProbe.Query().
 			Where(modelprobe.TimestampLT(cutoffTime.Unix())).
-			Order(ent.Asc(modelprobe.FieldID)).
+			Order(ent.Asc(modelprobe.FieldTimestamp)).
 			Limit(batchSize).
 			IDs(ctx)
 		if err != nil {

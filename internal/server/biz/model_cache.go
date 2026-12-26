@@ -110,10 +110,12 @@ func NewModelCacheService(params ModelCacheServiceParams) *ModelCacheService {
 			if !ok {
 				return next.Mutate(ctx, mutation)
 			}
-			// Client hooks precede schema privacy hooks. Authorize before host reads
-			// used to collect the old cache keys; keep normal mutation policies too.
-			if err := model.Policy.EvalMutation(ctx, m); err != nil {
-				return nil, err
+			// Client hooks precede schema privacy hooks. For updates/deletes, authorize before
+			// host reads used to collect old cache keys; creates perform no pre-mutation host reads.
+			if !m.Op().Is(ent.OpCreate) {
+				if err := model.Policy.EvalMutation(ctx, m); err != nil {
+					return nil, err
+				}
 			}
 			keys, err := svc.mutationKeys(ctx, m)
 			if err != nil {
@@ -246,21 +248,25 @@ func (s *ModelCacheService) loadSince(ctx context.Context, since time.Time) ([]*
 
 	// Update TTL-independent activeEntries instead of reading from cache.GetAll(),
 	// so expired cache entries never erase aliases of unchanged models.
-	s.applyAliasDelta(items, since.IsZero(), startGen)
+	// If a concurrent local mutation advanced aliasPublishedGen while loadSince was in flight,
+	// reconcile with a fresh snapshot so remote updates covered by `latest` are never lost.
+	if !s.applyAliasDelta(items, since.IsZero(), startGen) && !since.IsZero() && len(items) > 0 {
+		s.refreshAliasIndex(ctx, true, 0)
+	}
 	return items, latest, nil
 }
 
-func (s *ModelCacheService) applyAliasDelta(items []*ent.Model, fullSnapshot bool, startGen uint64) {
+func (s *ModelCacheService) applyAliasDelta(items []*ent.Model, fullSnapshot bool, startGen uint64) bool {
 	if !fullSnapshot && len(items) == 0 {
-		return
+		return true
 	}
 
 	s.aliasMu.Lock()
 	defer s.aliasMu.Unlock()
 
-	// Do not let a slower snapshot overwrite a newer full refresh published concurrently.
+	// Do not let a slower snapshot overwrite a newer refresh published concurrently.
 	if s.aliasPublishedGen.Load() != startGen {
-		return
+		return false
 	}
 
 	if fullSnapshot || s.activeEntries == nil {
@@ -280,6 +286,7 @@ func (s *ModelCacheService) applyAliasDelta(items []*ent.Model, fullSnapshot boo
 		}
 	}
 	s.publishAliasMapLocked()
+	return true
 }
 
 func (s *ModelCacheService) publishAliasMapLocked() {
@@ -338,7 +345,7 @@ func (s *ModelCacheService) invalidate(ctx context.Context, keys []string) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	s.refreshAliasIndex(ctx, true, 0)
+	s.refreshAliasKeys(ctx, keys)
 	if err := s.notifier.Notify(ctx, live.NewInvalidateKeysEvent(keys...)); err != nil {
 		log.Warn(ctx, "model cache watcher notify failed", log.Cause(err))
 	}
@@ -346,6 +353,64 @@ func (s *ModelCacheService) invalidate(ctx context.Context, keys []string) {
 	if err := s.notifier.Notify(ctx, live.NewRefreshEvent[string](time.Time{})); err != nil {
 		log.Warn(ctx, "model cache watcher refresh notify failed", log.Cause(err))
 	}
+}
+
+// refreshAliasKeys updates activeEntries only for the mutated model IDs in O(len(keys))
+// instead of full-scanning the models table on every local write.
+func (s *ModelCacheService) refreshAliasKeys(ctx context.Context, keys []string) {
+	if s.stopped.Load() || s.db == nil || len(keys) == 0 {
+		return
+	}
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
+	items, err := authz.RunAsHost(ctx, s.db, "model-cache-alias-key-refresh", func(hostCtx context.Context) ([]*ent.Model, error) {
+		return s.db.Model.Query().
+			Where(model.ModelIDIn(keys...)).
+			Select(model.FieldID, model.FieldModelID, model.FieldSettings, model.FieldDeletedAt).
+			Order(ent.Asc(model.FieldID)).
+			All(schematype.SkipSoftDelete(hostCtx))
+	})
+	if err != nil {
+		log.Warn(ctx, "model cache targeted alias refresh failed", log.Cause(err))
+		return
+	}
+
+	keySet := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		keySet[k] = struct{}{}
+	}
+	seenActive := make(map[int]struct{}, len(items))
+
+	s.aliasMu.Lock()
+	if s.activeEntries == nil {
+		s.activeEntries = make(map[int]modelAliasRecord, len(items))
+	}
+	for _, m := range items {
+		if m == nil {
+			continue
+		}
+		if m.DeletedAt != 0 {
+			delete(s.activeEntries, m.ID)
+			continue
+		}
+		seenActive[m.ID] = struct{}{}
+		s.activeEntries[m.ID] = modelAliasRecord{
+			primaryID: m.ModelID,
+			aliases:   m.Settings.NormalizedAliases(m.ModelID),
+		}
+	}
+	// Evict any entry whose primaryID was among the mutated keys (e.g. hard-deleted or renamed away)
+	// and was not returned as active.
+	for id, rec := range s.activeEntries {
+		if _, wasMutatedKey := keySet[rec.primaryID]; wasMutatedKey {
+			if _, stillPresent := seenActive[id]; !stillPresent {
+				delete(s.activeEntries, id)
+			}
+		}
+	}
+	s.publishAliasMapLocked()
+	s.aliasMu.Unlock()
 }
 
 // refreshAliasIndex reloads active model alias mappings serially.
@@ -408,18 +473,28 @@ func (s *ModelCacheService) get(ctx context.Context, client *ent.Client, id stri
 				return nil, err
 			}
 
-			// Stale alias mapping (card deleted/renamed or alias moved remotely): refresh once and do one bounded retry.
+			// Stale alias mapping OR stale cached primary entity (e.g. new alias added remotely while
+			// the primary entity was still cached): refresh alias index and reload the target card once.
 			s.refreshAliasIndex(ctx, false, observedGen)
 			if refreshedMap := s.aliasToPrimary.Load(); refreshedMap != nil {
 				if newPrimary, stillAlias := (*refreshedMap)[id]; stillAlias {
-					if newPrimary != primaryID {
-						retryItem, retryErr := s.cache.Get(ctx, newPrimary)
-						if retryErr == nil && retryItem.Settings.HasAlias(retryItem.ModelID, id) {
-							return retryItem, nil
+					var (
+						retryItem *ent.Model
+						retryErr  error
+					)
+					if newPrimary == primaryID {
+						retryItem, retryErr = s.cache.Reload(ctx, newPrimary)
+					} else {
+						retryItem, retryErr = s.cache.Get(ctx, newPrimary)
+						if (retryErr == nil && !retryItem.Settings.HasAlias(retryItem.ModelID, id)) || errors.Is(retryErr, live.ErrKeyNotFound) {
+							retryItem, retryErr = s.cache.Reload(ctx, newPrimary)
 						}
-						if retryErr != nil && !errors.Is(retryErr, live.ErrKeyNotFound) {
-							return nil, retryErr
-						}
+					}
+					if retryErr == nil && retryItem.Settings.HasAlias(retryItem.ModelID, id) {
+						return retryItem, nil
+					}
+					if retryErr != nil && !errors.Is(retryErr, live.ErrKeyNotFound) {
+						return nil, retryErr
 					}
 					return nil, &ent.NotFoundError{}
 				}

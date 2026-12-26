@@ -446,26 +446,37 @@ func (svc *ModelService) withModelCreateDefaults(
 	return withDefaultModelIDAssociation(settings, modelID)
 }
 
-func validateModelAliases(aliases []string) error {
-	if len(aliases) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(aliases))
-	for _, raw := range aliases {
-		alias := strings.TrimSpace(raw)
-		if alias == "" {
+// IndexModelsByEntryID builds a deterministic lookup map from model entry ID (primary ModelID
+// and configured settings.aliases) to its owning Model entity. Primary ModelIDs always take
+// precedence over aliases; callers should pass models ordered by ID ascending for stability.
+func IndexModelsByEntryID(models []*ent.Model) map[string]*ent.Model {
+	byEntry := make(map[string]*ent.Model, len(models))
+	for _, m := range models {
+		if m == nil {
 			continue
 		}
-		if len(alias) > objects.MaxModelAliasLength {
-			return xerrors.ValidationError(fmt.Sprintf("model alias %q exceeds max length %d", alias, objects.MaxModelAliasLength))
+		if primary := strings.TrimSpace(m.ModelID); primary != "" {
+			if _, exists := byEntry[primary]; !exists {
+				byEntry[primary] = m
+			}
 		}
-		if strings.ContainsAny(alias, "\r\n\x00") {
-			return xerrors.ValidationError(fmt.Sprintf("model alias %q contains invalid control characters", alias))
-		}
-		seen[alias] = struct{}{}
 	}
-	if len(seen) > objects.MaxModelAliases {
-		return xerrors.ValidationError(fmt.Sprintf("model aliases exceed max count %d", objects.MaxModelAliases))
+	for _, m := range models {
+		if m == nil {
+			continue
+		}
+		for _, alias := range m.Settings.NormalizedAliases(m.ModelID) {
+			if _, exists := byEntry[alias]; !exists {
+				byEntry[alias] = m
+			}
+		}
+	}
+	return byEntry
+}
+
+func validateModelAliases(aliases []string) error {
+	if err := objects.ValidateModelAliases(aliases); err != nil {
+		return xerrors.ValidationError(err.Error())
 	}
 	return nil
 }
@@ -479,12 +490,13 @@ func (svc *ModelService) validateModelEntryUniqueness(ctx context.Context, exclu
 	batchOwners := make(map[string]string, len(entries)*2)
 	for _, entry := range entries {
 		primary := strings.TrimSpace(entry.modelID)
-		if primary != "" {
-			if owner, exists := batchOwners[primary]; exists {
-				return xerrors.ValidationError(fmt.Sprintf("duplicate model entry %q in batch (conflicts with %q)", primary, owner))
-			}
-			batchOwners[primary] = primary
+		if primary == "" {
+			return xerrors.ValidationError("model ID must not be empty")
 		}
+		if owner, exists := batchOwners[primary]; exists {
+			return xerrors.ValidationError(fmt.Sprintf("duplicate model entry %q in batch (conflicts with %q)", primary, owner))
+		}
+		batchOwners[primary] = primary
 		for _, alias := range objects.NormalizeModelAliases(primary, entry.aliases) {
 			if owner, exists := batchOwners[alias]; exists {
 				return xerrors.ValidationError(fmt.Sprintf("duplicate model alias %q in batch (conflicts with %q)", alias, owner))
@@ -495,10 +507,7 @@ func (svc *ModelService) validateModelEntryUniqueness(ctx context.Context, exclu
 
 	db := svc.entFromContext(ctx)
 	existingModels, err := authz.RunAsHost(ctx, db, "validate-model-entry-uniqueness", func(hostCtx context.Context) ([]*ent.Model, error) {
-		if tx := ent.TxFromContext(ctx); tx != nil {
-			hostCtx = ent.NewTxContext(hostCtx, tx)
-		}
-		query := ent.FromContext(hostCtx).Model.Query()
+		query := ent.FromContext(hostCtx).Model.Query().Order(ent.Asc(model.FieldID))
 		if excludeID > 0 {
 			query = query.Where(model.IDNEQ(excludeID))
 		}
@@ -526,13 +535,11 @@ func (svc *ModelService) validateModelEntryUniqueness(ctx context.Context, exclu
 
 	for _, entry := range entries {
 		primary := strings.TrimSpace(entry.modelID)
-		if primary != "" {
-			if existingPrimary[primary] != nil {
-				return xerrors.DuplicateNameError("model", primary)
-			}
-			if owner := existingAliasOwner[primary]; owner != nil {
-				return xerrors.ValidationError(fmt.Sprintf("model ID %q is already used as an alias by model %q", primary, owner.ModelID))
-			}
+		if existingPrimary[primary] != nil {
+			return xerrors.DuplicateNameError("model", primary)
+		}
+		if owner := existingAliasOwner[primary]; owner != nil {
+			return xerrors.ValidationError(fmt.Sprintf("model ID %q is already used as an alias by model %q", primary, owner.ModelID))
 		}
 		for _, alias := range objects.NormalizeModelAliases(primary, entry.aliases) {
 			if owner := existingPrimary[alias]; owner != nil {
@@ -554,6 +561,9 @@ func (svc *ModelService) CreateModel(ctx context.Context, input ent.CreateModelI
 
 func (svc *ModelService) CreateModelWithPriceEdits(ctx context.Context, input ent.CreateModelInput, edits []ManualPriceEdit) (*ent.Model, error) {
 	input.ModelID = strings.TrimSpace(input.ModelID)
+	if input.ModelID == "" {
+		return nil, xerrors.ValidationError("model ID must not be empty")
+	}
 	input.Settings = svc.withModelCreateDefaults(ctx, input.Settings, input.Developer, input.ModelID)
 
 	if err := applyManualPriceEdits(input.ModelCard, edits); err != nil {
@@ -625,12 +635,14 @@ func (svc *ModelService) BulkCreateModels(ctx context.Context, inputs []*ent.Cre
 	// and a rejected row leaves no half-applied default behind. Validation still normalizes
 	// the caller's settings in place (empty routing policies become defaults).
 	createInputs := make([]ent.CreateModelInput, len(inputs))
-	inputMap := make(map[string]bool)
 	entryChecks := make([]modelEntryCheck, len(inputs))
 
 	for i, input := range inputs {
 		createInput := *input
 		createInput.ModelID = strings.TrimSpace(createInput.ModelID)
+		if createInput.ModelID == "" {
+			return nil, xerrors.ValidationError("model ID must not be empty")
+		}
 		createInput.Settings = svc.withModelCreateDefaults(ctx, createInput.Settings, createInput.Developer, createInput.ModelID)
 
 		if err := svc.validateModelSettings(createInput.Settings); err != nil {
@@ -645,12 +657,6 @@ func (svc *ModelService) BulkCreateModels(ctx context.Context, inputs []*ent.Cre
 			normalizedAliases = cloned.Aliases
 		}
 
-		key := fmt.Sprintf("%s:%s", createInput.Developer, createInput.ModelID)
-		if inputMap[key] {
-			return nil, fmt.Errorf("duplicate model in input: developer '%s' and modelId '%s'", createInput.Developer, createInput.ModelID)
-		}
-
-		inputMap[key] = true
 		createInputs[i] = createInput
 		entryChecks[i] = modelEntryCheck{
 			modelID: createInput.ModelID,
@@ -746,6 +752,9 @@ func (svc *ModelService) updateModel(ctx context.Context, id int, input *ent.Upd
 	var trimmedModelID *string
 	if input.ModelID != nil {
 		v := strings.TrimSpace(*input.ModelID)
+		if v == "" {
+			return nil, xerrors.ValidationError("model ID must not be empty")
+		}
 		trimmedModelID = &v
 	}
 
@@ -761,20 +770,24 @@ func (svc *ModelService) updateModel(ctx context.Context, id int, input *ent.Upd
 	if len(edited) > 0 && input.ModelCard == nil {
 		return nil, xerrors.ValidationError("price edits require a model card")
 	}
-	needOriginal := input.ModelCard != nil || expected != nil || input.ModelID != nil || input.Settings != nil
+	checkEntries := trimmedModelID != nil || input.Settings != nil
+	needOriginal := input.ModelCard != nil || expected != nil || checkEntries
 	var (
 		effectiveModelID string
 		effectiveAliases []string
-		checkEntries     bool
 	)
 	if needOriginal {
 		if err := model.Policy.EvalMutation(ctx, mut.Mutation()); err != nil {
 			return nil, err
 		}
-		original, err := authz.RunAsHost(ctx, svc.entFromContext(ctx), "preserve-model-reference-prices", func(hostCtx context.Context) (*ent.Model, error) {
-			if tx := ent.TxFromContext(ctx); tx != nil {
-				hostCtx = ent.NewTxContext(hostCtx, tx)
+		// Acquire the model entry write lock BEFORE locking the models row so every write path
+		// (CreateModel, BulkCreateModels, UpdateModel, catalog import) locks systems -> models in the same order.
+		if checkEntries {
+			if err := acquireModelEntryWriteLock(ctx, svc.entFromContext(ctx)); err != nil {
+				return nil, err
 			}
+		}
+		original, err := authz.RunAsHost(ctx, svc.entFromContext(ctx), "preserve-model-reference-prices", func(hostCtx context.Context) (*ent.Model, error) {
 			db := ent.FromContext(hostCtx)
 			return lockedModel(hostCtx, db, db.Model.Query().Where(model.IDEQ(id)))
 		})
@@ -815,7 +828,6 @@ func (svc *ModelService) updateModel(ctx context.Context, id int, input *ent.Upd
 			clonedSettings.Aliases = objects.NormalizeModelAliases(effectiveModelID, clonedSettings.Aliases)
 			input.Settings = &clonedSettings
 			effectiveAliases = clonedSettings.Aliases
-			checkEntries = true
 		} else if trimmedModelID != nil {
 			if original.Settings != nil && len(original.Settings.Aliases) > 0 {
 				clonedSettings := *original.Settings
@@ -823,14 +835,10 @@ func (svc *ModelService) updateModel(ctx context.Context, id int, input *ent.Upd
 				mut.SetSettings(&clonedSettings)
 				effectiveAliases = clonedSettings.Aliases
 			}
-			checkEntries = true
 		}
 	}
 
 	if checkEntries {
-		if err := acquireModelEntryWriteLock(ctx, svc.entFromContext(ctx)); err != nil {
-			return nil, err
-		}
 		if err := svc.validateModelEntryUniqueness(ctx, id, []modelEntryCheck{{
 			modelID: effectiveModelID,
 			aliases: effectiveAliases,
@@ -995,23 +1003,37 @@ func (svc *ModelService) ListModels(ctx context.Context, statusIn []model.Status
 		query = query.Where(model.StatusEQ(model.StatusEnabled))
 	}
 
-	models, err := query.All(ctx)
+	models, err := query.Order(ent.Asc(model.FieldID)).All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query configured models: %w", err)
 	}
 
-	// Convert to ModelIdentityWithStatus, exposing both primary model IDs and configured entry aliases.
+	// Convert to ModelIdentityWithStatus with deterministic primary-first, alias-second precedence.
 	result := make([]*ModelIdentityWithStatus, 0, len(models))
 	seen := make(map[string]struct{}, len(models))
 	for _, m := range models {
+		primary := strings.TrimSpace(m.ModelID)
+		if primary == "" {
+			continue
+		}
+		if _, exists := seen[primary]; exists {
+			continue
+		}
+		seen[primary] = struct{}{}
+		result = append(result, &ModelIdentityWithStatus{
+			ID:     primary,
+			Status: channel.Status(m.Status.String()),
+		})
+	}
+	for _, m := range models {
 		status := channel.Status(m.Status.String())
-		for _, entryID := range objects.ModelEntryIDs(m.ModelID, m.Settings) {
-			if _, exists := seen[entryID]; exists {
+		for _, alias := range m.Settings.NormalizedAliases(m.ModelID) {
+			if _, exists := seen[alias]; exists {
 				continue
 			}
-			seen[entryID] = struct{}{}
+			seen[alias] = struct{}{}
 			result = append(result, &ModelIdentityWithStatus{
-				ID:     entryID,
+				ID:     alias,
 				Status: status,
 			})
 		}
@@ -1148,6 +1170,7 @@ func (svc *ModelService) queryConfiguredModelFacades(ctx context.Context, allowe
 		Model.
 		Query().
 		Where(model.StatusEQ(model.StatusEnabled)).
+		Order(ent.Asc(model.FieldID)).
 		All(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to list configured models: %w", err)
@@ -1158,6 +1181,15 @@ func (svc *ModelService) queryConfiguredModelFacades(ctx context.Context, allowe
 		allowedSet = make(map[string]struct{}, len(allowedModelIDs))
 		for _, id := range allowedModelIDs {
 			allowedSet[id] = struct{}{}
+		}
+	}
+
+	primaryOwners := make(map[string]int, len(enabledModels))
+	for _, m := range enabledModels {
+		if primary := strings.TrimSpace(m.ModelID); primary != "" {
+			if _, exists := primaryOwners[primary]; !exists {
+				primaryOwners[primary] = m.ID
+			}
 		}
 	}
 
@@ -1189,12 +1221,18 @@ func (svc *ModelService) queryConfiguredModelFacades(ctx context.Context, allowe
 
 		if systemSettings.HideUnroutableModelsInList && !hasCapableEndpointForModel(m, connections) {
 			for _, entryID := range entryIDs {
+				if ownerID, isPrimary := primaryOwners[entryID]; isPrimary && ownerID != m.ID {
+					continue
+				}
 				suppressedIDs[entryID] = struct{}{}
 			}
 			continue
 		}
 
 		for _, entryID := range entryIDs {
+			if ownerID, isPrimary := primaryOwners[entryID]; isPrimary && ownerID != m.ID {
+				continue
+			}
 			if allowedSet != nil {
 				if _, ok := allowedSet[entryID]; !ok {
 					continue

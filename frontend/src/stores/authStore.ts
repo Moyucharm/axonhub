@@ -37,6 +37,7 @@ interface AuthState {
     setUser: (user: AuthUser | null) => void;
     accessToken: string;
     setAccessToken: (accessToken: string) => void;
+    syncFromStorage: () => void;
     resetAccessToken: () => void;
     reset: () => void;
   };
@@ -109,6 +110,18 @@ export const useAuthStore = create<AuthState>()((set) => {
         set((state) => {
           setTokenToStorage(accessToken);
           return { ...state, auth: { ...state.auth, accessToken } };
+        }),
+      syncFromStorage: () =>
+        set((state) => {
+          const nextToken = getTokenFromStorage();
+          const nextUser = getUserFromStorage();
+          if (state.auth.accessToken === nextToken && JSON.stringify(state.auth.user) === JSON.stringify(nextUser)) {
+            return state;
+          }
+          return {
+            ...state,
+            auth: { ...state.auth, user: nextUser, accessToken: nextToken },
+          };
         }),
       resetAccessToken: () =>
         set((state) => {

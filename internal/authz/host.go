@@ -33,5 +33,9 @@ func RunAsHost[T any](ctx context.Context, client *ent.Client, reason string, fn
 	p, _ := GetPrincipal(ctx)
 	log.Debug(ctx, "authz: host operation", log.String("principal", p.String()), log.Int("plugin_installation_id", p.PluginInstallationID), log.String("reason", reason))
 
-	return fn(WithSystemBypass(ent.NewContext(hostCtx, client), reason))
+	hostCtx = WithSystemBypass(ent.NewContext(hostCtx, client), reason)
+	if tx := ent.TxFromContext(ctx); tx != nil && client != nil && tx.Client().Driver() == client.Driver() {
+		hostCtx = ent.NewTxContext(hostCtx, tx)
+	}
+	return fn(hostCtx)
 }

@@ -712,3 +712,93 @@ func TestModelAliases_CatalogConflictAndChannelPriceTemplates(t *testing.T) {
 	assert.Equal(t, "1.5", byModel["deepseek-v4.1-flash"].Price.Items[0].Pricing.UsagePerUnit.String())
 	assert.Equal(t, "6", byModel["deepseek-v4.1-flash"].Price.Items[1].Pricing.UsagePerUnit.String())
 }
+
+func TestModelAliases_BlankModelIDRejectedAndStalePrimaryCacheReloads(t *testing.T) {
+	client := enttest.NewEntClient(t, "sqlite3", "file:ent?mode=memory&_fk=0")
+	defer client.Close()
+
+	sysSvc := NewSystemService(SystemServiceParams{
+		Ent:         client,
+		CacheConfig: xcache.Config{Mode: xcache.ModeMemory},
+	})
+	modelCache := NewModelCacheService(ModelCacheServiceParams{
+		Ent:         client,
+		CacheConfig: xcache.Config{Mode: xcache.ModeMemory},
+	})
+	defer modelCache.Stop()
+
+	modelSvc := NewModelService(ModelServiceParams{
+		Ent:           client,
+		SystemService: sysSvc,
+		ModelCache:    modelCache,
+	})
+	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), client))
+
+	// 1. Blank/whitespace model_id MUST be rejected on CreateModel, BulkCreateModels, and UpdateModel.
+	_, err := modelSvc.CreateModel(ctx, ent.CreateModelInput{
+		Developer: "openai",
+		ModelID:   "   ",
+		Type:      lo.ToPtr(model.TypeChat),
+		Name:      "Blank Model",
+		Icon:      "OpenAI",
+		Group:     "openai",
+		ModelCard: &objects.ModelCard{},
+		Settings:  &objects.ModelSettings{},
+	})
+	require.Error(t, err)
+
+	_, err = modelSvc.BulkCreateModels(ctx, []*ent.CreateModelInput{
+		{
+			Developer: "openai",
+			ModelID:   "\t ",
+			Type:      lo.ToPtr(model.TypeChat),
+			Name:      "Blank Bulk Model",
+			Icon:      "OpenAI",
+			Group:     "openai",
+			ModelCard: &objects.ModelCard{},
+			Settings:  &objects.ModelSettings{},
+		},
+	})
+	require.Error(t, err)
+
+	card, err := modelSvc.CreateModel(ctx, ent.CreateModelInput{
+		Developer: "openai",
+		ModelID:   "gpt-5-core",
+		Type:      lo.ToPtr(model.TypeChat),
+		Name:      "GPT-5 Core",
+		Icon:      "OpenAI",
+		Group:     "openai",
+		ModelCard: &objects.ModelCard{},
+		Settings:  &objects.ModelSettings{},
+	})
+	require.NoError(t, err)
+	_, err = modelSvc.UpdateModelStatus(ctx, card.ID, model.StatusEnabled)
+	require.NoError(t, err)
+
+	_, err = modelSvc.UpdateModel(ctx, card.ID, &ent.UpdateModelInput{
+		ModelID: lo.ToPtr("   "),
+	})
+	require.Error(t, err)
+
+	// 2. Stale cached primary card (without a newly added alias) MUST reload instead of returning false NotFound.
+	staleCard, err := modelSvc.GetModelByModelID(ctx, "gpt-5-core", model.StatusEnabled)
+	require.NoError(t, err)
+	require.Empty(t, staleCard.Settings.Aliases)
+
+	// Persist new alias directly in DB, then refresh alias index ONLY while keeping stale card in IndexedCache
+	// (simulating a dropped/reordered invalidation event across instances).
+	_, err = client.Model.UpdateOneID(card.ID).
+		SetSettings(&objects.ModelSettings{
+			Associations: card.Settings.Associations,
+			Aliases:      []string{"gpt-5-fresh-alias"},
+		}).
+		Save(ctx)
+	require.NoError(t, err)
+	modelCache.cache.Set("gpt-5-core", staleCard)
+	modelCache.refreshAliasIndex(ctx, true, 0)
+
+	resolved, err := modelSvc.GetModelByModelID(ctx, "gpt-5-fresh-alias", model.StatusEnabled)
+	require.NoError(t, err)
+	require.Equal(t, card.ID, resolved.ID)
+	require.Equal(t, []string{"gpt-5-fresh-alias"}, resolved.Settings.Aliases)
+}

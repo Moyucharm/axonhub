@@ -898,17 +898,7 @@ func (handlers *OpenAIHandlers) ListModels(c *gin.Context) {
 			return
 		}
 
-		dbModelMap := make(map[string]*ent.Model, len(dbModels))
-		for _, m := range dbModels {
-			dbModelMap[m.ModelID] = m
-		}
-		for _, m := range dbModels {
-			for _, alias := range m.Settings.NormalizedAliases(m.ModelID) {
-				if _, exists := dbModelMap[alias]; !exists {
-					dbModelMap[alias] = m
-				}
-			}
-		}
+		dbModelMap := biz.IndexModelsByEntryID(dbModels)
 
 		openaiModels = lo.Map(visibleModels, func(m biz.ModelFacade, _ int) OpenAIModel {
 			if dbModel, ok := dbModelMap[m.ID]; ok {

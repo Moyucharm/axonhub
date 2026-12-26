@@ -408,3 +408,228 @@ func TestSelectProbeKeysForUpsert_CapsAutoKeysAndPreservesCardsAndRedirectSource
 	assert.Contains(t, selected, "auto:model-120")
 	assert.NotContains(t, selected, "auto:model-001")
 }
+
+func TestModelProbe_DebugDriverAndLateAliasAndDisambiguatedRedirect(t *testing.T) {
+	client, sysSvc, probeSvc := newTestModelProbeFixture(t)
+	debugClient := client.Debug()
+	debugProbeSvc := NewModelProbeService(ModelProbeServiceParams{
+		Ent:           debugClient,
+		SystemService: sysSvc,
+	})
+	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), debugClient))
+
+	// Two prefixed public cards sharing normalized ID "gpt-4o", plus one card with a late-added alias.
+	cardOpenAI, err := debugClient.Model.Create().
+		SetDeveloper("openai").
+		SetModelID("openai/gpt-4o").
+		SetType(model.TypeChat).
+		SetName("OpenAI GPT-4o").
+		SetIcon("OpenAI").
+		SetGroup("openai").
+		SetStatus(model.StatusEnabled).
+		SetModelCard(&objects.ModelCard{}).
+		SetSettings(&objects.ModelSettings{PublicAvailabilityEnabled: lo.ToPtr(true)}).
+		Save(ctx)
+	require.NoError(t, err)
+
+	cardAzure, err := debugClient.Model.Create().
+		SetDeveloper("openai").
+		SetModelID("azure/gpt-4o").
+		SetType(model.TypeChat).
+		SetName("Azure GPT-4o").
+		SetIcon("OpenAI").
+		SetGroup("openai").
+		SetStatus(model.StatusEnabled).
+		SetModelCard(&objects.ModelCard{}).
+		SetSettings(&objects.ModelSettings{
+			PublicAvailabilityEnabled: lo.ToPtr(true),
+			Aliases:                   []string{"gpt-4o-late-alias"},
+		}).
+		Save(ctx)
+	require.NoError(t, err)
+
+	require.NoError(t, sysSvc.SetPublicStatusAutoConfig(ctx, PublicStatusAutoConfig{
+		Enabled:     true,
+		MaxModels:   10,
+		MinRequests: 2,
+		AliasRedirects: []PublicStatusAliasRedirect{
+			// Disambiguate bare auto "gpt-4o" specifically to "azure/gpt-4o".
+			{From: "gpt-4o", To: "azure/gpt-4o"},
+			// Redirect source that only had traffic 2 days ago (within 3d, outside 24h heat window).
+			{From: "legacy-3d-alias", To: "hot-3d-auto"},
+		},
+	}))
+
+	endAligned := time.Now().UTC().Truncate(5 * time.Minute)
+	startTime := endAligned.Add(-5 * time.Minute)
+	latestTs := endAligned.Unix()
+	twoDaysAgoTs := endAligned.Add(-48 * time.Hour).Unix()
+
+	// Verify collectWindow succeeds even when Ent client is wrapped with DebugDriver.
+	_, err = debugClient.Request.Create().
+		SetModelID("openai/gpt-4o").
+		SetSource(request.SourceAPI).
+		SetRequestBody(objects.JSONRawMessage(`{}`)).
+		SetStatus(request.StatusCompleted).
+		SetCreatedAt(startTime.Add(time.Minute)).
+		SetUpdatedAt(startTime.Add(time.Minute)).
+		Save(ctx)
+	require.NoError(t, err)
+	require.NoError(t, debugProbeSvc.collectWindow(ctx, startTime, endAligned))
+
+	// Seed cardAzure direct probe + bare auto:gpt-4o (redirected to azure/gpt-4o) + late alias auto probe at SAME timestamp.
+	_, err = debugClient.ModelProbe.Create().
+		SetProbeKey(modelCardProbeKey(cardAzure.ID)).
+		SetTotalRequestCount(10).
+		SetSuccessRequestCount(10).
+		SetTimestamp(latestTs).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = debugClient.ModelProbe.Create().
+		SetProbeKey("auto:gpt-4o").
+		SetTotalRequestCount(3).
+		SetSuccessRequestCount(3).
+		SetTimestamp(latestTs).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = debugClient.ModelProbe.Create().
+		SetProbeKey("auto:gpt-4o-late-alias").
+		SetTotalRequestCount(4).
+		SetSuccessRequestCount(4).
+		SetTimestamp(latestTs).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// Seed hot-3d-auto with 24h heat, plus legacy-3d-alias only 48h ago (outside 24h, inside 3d).
+	_, err = debugClient.ModelProbe.Create().
+		SetProbeKey("auto:hot-3d-auto").
+		SetTotalRequestCount(5).
+		SetSuccessRequestCount(5).
+		SetTimestamp(latestTs).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = debugClient.ModelProbe.Create().
+		SetProbeKey("auto:legacy-3d-alias").
+		SetTotalRequestCount(7).
+		SetSuccessRequestCount(6).
+		SetTimestamp(twoDaysAgoTs).
+		Save(ctx)
+	require.NoError(t, err)
+
+	debugProbeSvc.InvalidatePublicCache()
+	resp3d, err := debugProbeSvc.GetPublicModelStatus(t.Context(), PublicStatusRange3Days)
+	require.NoError(t, err)
+
+	byID := make(map[string]*PublicModelAvailability, len(resp3d.Models))
+	for _, m := range resp3d.Models {
+		byID[m.ModelID] = m
+	}
+
+	require.Contains(t, byID, cardOpenAI.ModelID)
+	require.Contains(t, byID, cardAzure.ModelID)
+	require.Contains(t, byID, "hot-3d-auto")
+
+	sumTotal := func(m *PublicModelAvailability) int {
+		total := 0
+		for _, p := range m.Points {
+			total += p.TotalRequestCount
+		}
+		return total
+	}
+
+	// openai/gpt-4o only got its own 1 collected request (NOT bare auto:gpt-4o).
+	assert.Equal(t, 1, sumTotal(byID[cardOpenAI.ModelID]))
+	// azure/gpt-4o got direct (10) + disambiguated redirect auto:gpt-4o (3) + late-added alias auto:gpt-4o-late-alias (4) = 17.
+	assert.Equal(t, 17, sumTotal(byID[cardAzure.ModelID]))
+	// hot-3d-auto got recent (5) + 48h-old redirected source legacy-3d-alias (7) = 12.
+	assert.Equal(t, 12, sumTotal(byID["hot-3d-auto"]))
+
+	// Empty range and explicit default range share the exact same cache slot.
+	probeSvc.InvalidatePublicCache()
+	respDefault, err := probeSvc.GetPublicModelStatus(t.Context(), "")
+	require.NoError(t, err)
+	respExplicit, err := probeSvc.GetPublicModelStatus(t.Context(), respDefault.DefaultRange)
+	require.NoError(t, err)
+	assert.Same(t, respDefault, respExplicit)
+}
+
+func TestModelProbe_PrefixedRedirectTerminalAndHiddenCardIsolation(t *testing.T) {
+	client, sysSvc, probeSvc := newTestModelProbeFixture(t)
+	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), client))
+
+	// Hidden prefixed card "openai/gpt-4o" + public prefixed card "azure/gpt-4o" sharing normalized suffix "gpt-4o".
+	_, err := client.Model.Create().
+		SetDeveloper("openai").
+		SetModelID("openai/gpt-4o").
+		SetType(model.TypeChat).
+		SetName("Hidden OpenAI GPT-4o").
+		SetIcon("OpenAI").
+		SetGroup("openai").
+		SetStatus(model.StatusEnabled).
+		SetModelCard(&objects.ModelCard{}).
+		SetSettings(&objects.ModelSettings{PublicAvailabilityEnabled: lo.ToPtr(false)}).
+		Save(ctx)
+	require.NoError(t, err)
+
+	cardAzure, err := client.Model.Create().
+		SetDeveloper("openai").
+		SetModelID("azure/gpt-4o").
+		SetType(model.TypeChat).
+		SetName("Public Azure GPT-4o").
+		SetIcon("OpenAI").
+		SetGroup("openai").
+		SetStatus(model.StatusEnabled).
+		SetModelCard(&objects.ModelCard{}).
+		SetSettings(&objects.ModelSettings{PublicAvailabilityEnabled: lo.ToPtr(true)}).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 1) legacy-4o -> openai/gpt-4o (hidden prefixed card) MUST NOT fall back to azure/gpt-4o.
+	// 2) gpt-4o-2024 -> azure/gpt-4o MUST terminate at azure/gpt-4o and NOT follow gpt-4o -> openai/gpt-4o.
+	require.NoError(t, sysSvc.SetPublicStatusAutoConfig(ctx, PublicStatusAutoConfig{
+		Enabled:     true,
+		MaxModels:   10,
+		MinRequests: 1,
+		AliasRedirects: []PublicStatusAliasRedirect{
+			{From: "legacy-4o", To: "openai/gpt-4o"},
+			{From: "gpt-4o-2024", To: "azure/gpt-4o"},
+			{From: "gpt-4o", To: "openai/gpt-4o"},
+		},
+	}))
+
+	latestTs := time.Now().UTC().Truncate(5 * time.Minute).Unix()
+	_, err = client.ModelProbe.Create().
+		SetProbeKey(modelCardProbeKey(cardAzure.ID)).
+		SetTotalRequestCount(10).
+		SetSuccessRequestCount(10).
+		SetTimestamp(latestTs).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = client.ModelProbe.Create().
+		SetProbeKey("auto:legacy-4o").
+		SetTotalRequestCount(5).
+		SetSuccessRequestCount(5).
+		SetTimestamp(latestTs).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = client.ModelProbe.Create().
+		SetProbeKey("auto:gpt-4o-2024").
+		SetTotalRequestCount(3).
+		SetSuccessRequestCount(3).
+		SetTimestamp(latestTs).
+		Save(ctx)
+	require.NoError(t, err)
+
+	probeSvc.InvalidatePublicCache()
+	resp, err := probeSvc.GetPublicModelStatus(t.Context(), PublicStatusRange1Hour)
+	require.NoError(t, err)
+	require.Len(t, resp.Models, 1)
+	assert.Equal(t, "azure/gpt-4o", resp.Models[0].ModelID)
+
+	total := 0
+	for _, pt := range resp.Models[0].Points {
+		total += pt.TotalRequestCount
+	}
+	// Only direct (10) + gpt-4o-2024 (3) = 13; legacy-4o (5 -> hidden openai/gpt-4o) MUST NOT leak in.
+	assert.Equal(t, 13, total)
+}

@@ -3,11 +3,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { isPublicStatusPath, shouldRedirectUnauthorizedToSignIn } from '../../../lib/auth-redirect.ts';
+import { decodeJwtClaims } from '../../../lib/jwt.ts';
 import {
   MAX_MODEL_ALIASES,
   MAX_MODEL_ALIAS_LENGTH,
   buildModelSettings,
   normalizeModelAliases,
+  sanitizeModelAliasesInput,
 } from '../../models/data/settings.ts';
 import {
   hasActiveLocalSessionToken,
@@ -23,6 +25,7 @@ import {
   filterVisibleDraftModels,
   formatProbeBucketRange,
   graphQLEnumToPublicStatusRange,
+  hideAutoModelInDraft,
   publicStatusRangeToGraphQLEnum,
   reorderVisibleDraftModels,
   sortPublicModelEntries,
@@ -303,4 +306,37 @@ test('public status and models i18n locale keys remain symmetric across en and z
   const enModels = JSON.parse(readFileSync(join(srcRoot, 'locales', 'en', 'models.json'), 'utf8'));
   const zhModels = JSON.parse(readFileSync(join(srcRoot, 'locales', 'zh-CN', 'models.json'), 'utf8'));
   assert.deepEqual(Object.keys(enModels).sort(), Object.keys(zhModels).sort());
+});
+
+test('hideAutoModelInDraft prunes dangling redirects targeting the hidden model', () => {
+  const initial = {
+    enabled: true,
+    maxModels: 10,
+    minRequests: 5,
+    excludedModels: [],
+    aliasRedirects: [
+      { from: 'auto-a', to: 'auto-b' },
+      { from: 'auto-c', to: 'card-1' },
+    ],
+  };
+
+  const next = hideAutoModelInDraft(initial, 'auto-b');
+  assert.deepEqual(next.excludedModels, ['auto-b']);
+  assert.deepEqual(next.aliasRedirects, [{ from: 'auto-c', to: 'card-1' }]);
+});
+
+test('sanitizeModelAliasesInput preserves oversized entries for Zod validation while trimming and deduping', () => {
+  const tooLong = 'x'.repeat(MAX_MODEL_ALIAS_LENGTH + 10);
+  const many = Array.from({ length: MAX_MODEL_ALIASES + 3 }, (_, i) => `alias-${i}`);
+
+  assert.deepEqual(sanitizeModelAliasesInput([' primary ', ` ${tooLong} `, tooLong, ''], 'primary'), [tooLong]);
+  assert.equal(sanitizeModelAliasesInput(many, 'primary').length, MAX_MODEL_ALIASES + 3);
+});
+
+test('decodeJwtClaims decodes non-ASCII UTF-8 JWT claims without mojibake', () => {
+  const token = makeFakeJwt({ name: '幽浮喵工程师', exp: 2000000000 });
+  const claims = decodeJwtClaims(token);
+  assert.ok(claims);
+  assert.equal(claims.name, '幽浮喵工程师');
+  assert.equal(claims.exp, 2000000000);
 });

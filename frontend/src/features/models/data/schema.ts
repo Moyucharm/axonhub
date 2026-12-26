@@ -6,9 +6,10 @@ import {
   buildModelSettings as buildModelSettingsBase,
   normalizeModelAliases,
   normalizeModelRoutingPolicyValue,
+  sanitizeModelAliasesInput,
 } from './settings';
 
-export { normalizeModelAliases, normalizeModelRoutingPolicyValue };
+export { normalizeModelAliases, normalizeModelRoutingPolicyValue, sanitizeModelAliasesInput };
 
 export const modelTypeSchema = z.enum(['chat', 'embedding', 'rerank', 'image_generation', 'video_generation']);
 export type ModelType = z.infer<typeof modelTypeSchema>;
@@ -149,7 +150,16 @@ export const modelSettingsSchema = z.object({
     .default('default'),
   traceStickyMode: z.enum(['default', 'disabled', 'prefer_previous_channel']).optional().default('default'),
   publicAvailabilityEnabled: z.boolean().optional().default(false),
-  aliases: z.array(z.string().max(MAX_MODEL_ALIAS_LENGTH)).max(MAX_MODEL_ALIASES).optional().default([]),
+  aliases: z
+    .array(z.string())
+    .max(MAX_MODEL_ALIASES, `Maximum ${MAX_MODEL_ALIASES} aliases allowed`)
+    .refine(
+      (items) => items.every((item) => item.length <= MAX_MODEL_ALIAS_LENGTH),
+      `Each alias must be at most ${MAX_MODEL_ALIAS_LENGTH} characters`
+    )
+    .refine((items) => items.every((item) => !/[\r\n\0]/.test(item)), 'Aliases cannot contain control characters')
+    .optional()
+    .default([]),
 });
 export type ModelSettings = z.infer<typeof modelSettingsSchema>;
 

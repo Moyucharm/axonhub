@@ -155,6 +155,11 @@ func resolveAliasRedirectTarget(normID string, redirects map[string]string) (fin
 		}
 		rawTarget = nextRaw
 		curr = nextNorm
+		// An explicit provider-prefixed target (e.g. "azure/gpt-4o") names a specific card
+		// and terminates resolution rather than stripping its prefix to follow bare-ID rules.
+		if strings.Contains(nextRaw, "/") {
+			break
+		}
 	}
 
 	return rawTarget, curr

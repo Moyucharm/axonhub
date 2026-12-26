@@ -87,6 +87,7 @@ interface LocalPublicStatusAccess {
 function useLocalPublicStatusAccess(): LocalPublicStatusAccess {
   const storeToken = useAuthStore((state) => state.auth.accessToken);
   const storeUser = useAuthStore((state) => state.auth.user);
+  const syncFromStorage = useAuthStore((state) => state.auth.syncFromStorage);
 
   const readAccess = useCallback((): LocalPublicStatusAccess => {
     const hasLocalSession = hasActiveLocalSessionToken(readLocalAccessToken(storeToken));
@@ -104,6 +105,7 @@ function useLocalPublicStatusAccess(): LocalPublicStatusAccess {
 
   useEffect(() => {
     const sync = () => {
+      syncFromStorage();
       setAccess(readAccess());
     };
 
@@ -128,7 +130,7 @@ function useLocalPublicStatusAccess(): LocalPublicStatusAccess {
       window.removeEventListener('focus', sync);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [readAccess]);
+  }, [readAccess, syncFromStorage]);
 
   return access;
 }

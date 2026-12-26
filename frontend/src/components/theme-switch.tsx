@@ -18,7 +18,13 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 
-export function ThemeSwitch() {
+export interface ThemeSwitchProps {
+  /** Render only Light / Dark / System mode choices without color scheme or font submenus. */
+  minimal?: boolean;
+  buttonClassName?: string;
+}
+
+export function ThemeSwitch({ minimal = false, buttonClassName }: ThemeSwitchProps = {}) {
   const { theme, setTheme, colorScheme, setColorScheme } = useTheme();
   const { sansFont, serifFont, monoFont, setSansFont, setSerifFont, setMonoFont } = useFont();
   const { t } = useTranslation();
@@ -37,17 +43,32 @@ export function ThemeSwitch() {
 
   /* Update theme-color meta tag when theme is updated */
   useEffect(() => {
-    const themeColor = theme === 'dark' ? '#020817' : '#fff';
+    const isDark =
+      theme === 'dark' || (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
     const metaThemeColor = document.querySelector("meta[name='theme-color']");
-    if (metaThemeColor) metaThemeColor.setAttribute('content', themeColor);
+    if (metaThemeColor) metaThemeColor.setAttribute('content', isDark ? '#020817' : '#fff');
   }, [theme]);
 
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <Button variant='ghost' size='icon' className='scale-95 rounded-full'>
-          <IconSun className='size-[1.2rem] scale-100 rotate-0 transition-all dark:scale-0 dark:-rotate-90' />
-          <IconMoon className='absolute size-[1.2rem] scale-0 rotate-90 transition-all dark:scale-100 dark:rotate-0' />
+        <Button
+          variant='ghost'
+          size={minimal ? 'sm' : 'icon'}
+          className={cn(minimal ? 'h-8 w-8 px-0' : 'scale-95 rounded-full', buttonClassName)}
+        >
+          <IconSun
+            className={cn(
+              minimal ? 'h-4 w-4' : 'size-[1.2rem]',
+              'scale-100 rotate-0 transition-all dark:scale-0 dark:-rotate-90'
+            )}
+          />
+          <IconMoon
+            className={cn(
+              minimal ? 'h-4 w-4' : 'size-[1.2rem]',
+              'absolute scale-0 rotate-90 transition-all dark:scale-100 dark:rotate-0'
+            )}
+          />
           <span className='sr-only'>{t('theme.toggle')}</span>
         </Button>
       </DropdownMenuTrigger>
@@ -63,7 +84,9 @@ export function ThemeSwitch() {
           {t('theme.system')}
           <IconCheck size={14} className={cn('ml-auto', theme !== 'system' && 'hidden')} />
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
+        {!minimal && (
+          <>
+            <DropdownMenuSeparator />
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
             <IconPalette size={14} className='mr-2' />
@@ -130,6 +153,8 @@ export function ThemeSwitch() {
             </DropdownMenuSub>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

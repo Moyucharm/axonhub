@@ -978,3 +978,190 @@ func TestBackupService_Restore_NormalizesModelIDAndAliases(t *testing.T) {
 	require.NotNil(t, restored.Settings)
 	require.Equal(t, []string{"deepseek-v4.1-flash"}, restored.Settings.Aliases)
 }
+
+func TestBackupService_Restore_RejectsInvalidAndConflictingModelAliases(t *testing.T) {
+	t.Run("rejects blank model_id", func(t *testing.T) {
+		client, service, ctx := setupBackupTest(t)
+		defer client.Close()
+
+		data, err := json.Marshal(BackupData{
+			Version: BackupVersion,
+			Models: []*BackupModel{
+				{
+					Model: ent.Model{
+						Developer: "openai",
+						ModelID:   "   ",
+						Type:      model.TypeChat,
+						Name:      "Blank",
+						Icon:      "OpenAI",
+						Group:     "openai",
+						Status:    model.StatusEnabled,
+						ModelCard: &objects.ModelCard{},
+						Settings:  &objects.ModelSettings{},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		err = service.Restore(ctx, bytes.NewReader(data), RestoreOptions{
+			IncludeModels:         true,
+			ModelConflictStrategy: ConflictStrategyError,
+		})
+		require.Error(t, err)
+	})
+
+	t.Run("rejects alias with control characters", func(t *testing.T) {
+		client, service, ctx := setupBackupTest(t)
+		defer client.Close()
+
+		data, err := json.Marshal(BackupData{
+			Version: BackupVersion,
+			Models: []*BackupModel{
+				{
+					Model: ent.Model{
+						Developer: "openai",
+						ModelID:   "gpt-5",
+						Type:      model.TypeChat,
+						Name:      "GPT-5",
+						Icon:      "OpenAI",
+						Group:     "openai",
+						Status:    model.StatusEnabled,
+						ModelCard: &objects.ModelCard{},
+						Settings:  &objects.ModelSettings{Aliases: []string{"bad\nalias"}},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		err = service.Restore(ctx, bytes.NewReader(data), RestoreOptions{
+			IncludeModels:         true,
+			ModelConflictStrategy: ConflictStrategyError,
+		})
+		require.Error(t, err)
+	})
+
+	t.Run("rejects cross-model alias collision", func(t *testing.T) {
+		client, service, ctx := setupBackupTest(t)
+		defer client.Close()
+
+		data, err := json.Marshal(BackupData{
+			Version: BackupVersion,
+			Models: []*BackupModel{
+				{
+					Model: ent.Model{
+						Developer: "openai",
+						ModelID:   "gpt-5",
+						Type:      model.TypeChat,
+						Name:      "GPT-5",
+						Icon:      "OpenAI",
+						Group:     "openai",
+						Status:    model.StatusEnabled,
+						ModelCard: &objects.ModelCard{},
+						Settings:  &objects.ModelSettings{Aliases: []string{"shared-alias"}},
+					},
+				},
+				{
+					Model: ent.Model{
+						Developer: "openai",
+						ModelID:   "gpt-5-mini",
+						Type:      model.TypeChat,
+						Name:      "GPT-5 Mini",
+						Icon:      "OpenAI",
+						Group:     "openai",
+						Status:    model.StatusEnabled,
+						ModelCard: &objects.ModelCard{},
+						Settings:  &objects.ModelSettings{Aliases: []string{"shared-alias"}},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		err = service.Restore(ctx, bytes.NewReader(data), RestoreOptions{
+			IncludeModels:         true,
+			ModelConflictStrategy: ConflictStrategyError,
+		})
+		require.Error(t, err)
+	})
+
+	t.Run("allows alias migration across overwritten models regardless of backup order", func(t *testing.T) {
+		client, service, ctx := setupBackupTest(t)
+		defer client.Close()
+
+		// Seed existing DB where model-b currently owns alias "fast" and model-a has no aliases.
+		_, err := client.Model.Create().
+			SetDeveloper("openai").
+			SetModelID("model-a").
+			SetType(model.TypeChat).
+			SetName("Model A").
+			SetIcon("OpenAI").
+			SetGroup("openai").
+			SetStatus(model.StatusEnabled).
+			SetModelCard(&objects.ModelCard{}).
+			SetSettings(&objects.ModelSettings{Aliases: []string{}}).
+			Save(ctx)
+		require.NoError(t, err)
+		_, err = client.Model.Create().
+			SetDeveloper("openai").
+			SetModelID("model-b").
+			SetType(model.TypeChat).
+			SetName("Model B").
+			SetIcon("OpenAI").
+			SetGroup("openai").
+			SetStatus(model.StatusEnabled).
+			SetModelCard(&objects.ModelCard{}).
+			SetSettings(&objects.ModelSettings{Aliases: []string{"fast"}}).
+			Save(ctx)
+		require.NoError(t, err)
+
+		// Backup lists model-a FIRST (taking "fast") and model-b SECOND (releasing "fast").
+		data, err := json.Marshal(BackupData{
+			Version: BackupVersion,
+			Models: []*BackupModel{
+				{
+					Model: ent.Model{
+						Developer: "openai",
+						ModelID:   "model-a",
+						Type:      model.TypeChat,
+						Name:      "Model A",
+						Icon:      "OpenAI",
+						Group:     "openai",
+						Status:    model.StatusEnabled,
+						ModelCard: &objects.ModelCard{},
+						Settings:  &objects.ModelSettings{Aliases: []string{"fast"}},
+					},
+				},
+				{
+					Model: ent.Model{
+						Developer: "openai",
+						ModelID:   "model-b",
+						Type:      model.TypeChat,
+						Name:      "Model B",
+						Icon:      "OpenAI",
+						Group:     "openai",
+						Status:    model.StatusEnabled,
+						ModelCard: &objects.ModelCard{},
+						Settings:  &objects.ModelSettings{Aliases: []string{}},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		err = service.Restore(ctx, bytes.NewReader(data), RestoreOptions{
+			IncludeModels:         true,
+			ModelConflictStrategy: ConflictStrategyOverwrite,
+		})
+		require.NoError(t, err)
+
+		modelA, err := client.Model.Query().Where(model.ModelID("model-a")).Only(ctx)
+		require.NoError(t, err)
+		require.Equal(t, []string{"fast"}, modelA.Settings.Aliases)
+
+		modelB, err := client.Model.Query().Where(model.ModelID("model-b")).Only(ctx)
+		require.NoError(t, err)
+		require.Empty(t, modelB.Settings.Aliases)
+	})
+}

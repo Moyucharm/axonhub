@@ -839,27 +839,77 @@ func (svc *BackupService) restoreChannels(ctx context.Context, db *ent.Client, c
 }
 
 func (svc *BackupService) restoreModels(ctx context.Context, db *ent.Client, models []*BackupModel, opts RestoreOptions, channelIDMap map[int]int) error {
+	existingModels, err := db.Model.Query().
+		Select(model.FieldID, model.FieldDeveloper, model.FieldModelID, model.FieldSettings).
+		Order(ent.Asc(model.FieldID)).
+		All(ctx)
+	if err != nil {
+		return err
+	}
+
+	type modelEntryOwner struct {
+		ownerKey string
+		modelID  string
+	}
+	existingByDevModel := make(map[string]*ent.Model, len(existingModels))
+	entryOwner := make(map[string]modelEntryOwner, len(existingModels)*2)
+	existingOwnerKey := func(id int) string {
+		return fmt.Sprintf("db:%d", id)
+	}
+
+	for _, m := range existingModels {
+		if m == nil {
+			continue
+		}
+		primary := strings.TrimSpace(m.ModelID)
+		existingByDevModel[m.Developer+"\x00"+primary] = m
+		if primary != "" {
+			entryOwner[primary] = modelEntryOwner{ownerKey: existingOwnerKey(m.ID), modelID: primary}
+		}
+	}
+	for _, m := range existingModels {
+		if m == nil {
+			continue
+		}
+		primary := strings.TrimSpace(m.ModelID)
+		for _, alias := range m.Settings.NormalizedAliases(primary) {
+			if _, exists := entryOwner[alias]; !exists {
+				entryOwner[alias] = modelEntryOwner{ownerKey: existingOwnerKey(m.ID), modelID: primary}
+			}
+		}
+	}
+
+	// Phase 1: normalize & validate every model entry before writing.
+	type plannedModelRestore struct {
+		data              *BackupModel
+		devModelKey       string
+		existing          *ent.Model
+		normalizedAliases []string
+	}
+	planned := make([]plannedModelRestore, 0, len(models))
+	overwrittenOwnerKeys := make(map[string]struct{})
+
 	for _, modelData := range models {
 		if modelData == nil {
 			continue
 		}
 
 		modelData.ModelID = strings.TrimSpace(modelData.ModelID)
+		if modelData.ModelID == "" {
+			return fmt.Errorf("backup model has empty model_id")
+		}
 		remapModelSettingsChannelIDs(modelData.Settings, channelIDMap)
+		var normalizedAliases []string
 		if modelData.Settings != nil {
-			modelData.Settings.Aliases = objects.NormalizeModelAliases(modelData.ModelID, modelData.Settings.Aliases)
+			if err := objects.ValidateModelAliases(modelData.Settings.Aliases); err != nil {
+				return fmt.Errorf("invalid aliases for model %s: %w", modelData.ModelID, err)
+			}
+			normalizedAliases = objects.NormalizeModelAliases(modelData.ModelID, modelData.Settings.Aliases)
+			modelData.Settings.Aliases = normalizedAliases
 		}
 
-		existing, err := db.Model.Query().
-			Where(
-				model.Developer(modelData.Developer),
-				model.ModelID(modelData.ModelID),
-			).
-			First(ctx)
-		if err != nil && !ent.IsNotFound(err) {
-			return err
-		}
-
+		devModelKey := modelData.Developer + "\x00" + modelData.ModelID
+		existing := existingByDevModel[devModelKey]
 		if existing != nil {
 			switch opts.ModelConflictStrategy {
 			case ConflictStrategySkip:
@@ -871,28 +921,100 @@ func (svc *BackupService) restoreModels(ctx context.Context, db *ent.Client, mod
 
 				return fmt.Errorf("model %s already exists", modelData.ModelID)
 			case ConflictStrategyOverwrite:
-				update := db.Model.UpdateOneID(existing.ID).
-					SetName(modelData.Name).
-					SetIcon(modelData.Icon).
-					SetGroup(modelData.Group).
-					SetModelCard(modelData.ModelCard).
-					SetSettings(modelData.Settings).
-					SetStatus(modelData.Status)
-
-				if modelData.Remark != nil {
-					update.SetRemark(*modelData.Remark)
-				} else {
-					update.ClearRemark()
-				}
-
-				if _, err := update.Save(ctx); err != nil {
-					log.Error(ctx, "failed to restore model",
-						log.String("model", modelData.ModelID),
-						log.Cause(err))
-
-					return fmt.Errorf("failed to restore model %s: %w", modelData.ModelID, err)
-				}
+				overwrittenOwnerKeys[existingOwnerKey(existing.ID)] = struct{}{}
 			}
+		}
+
+		planned = append(planned, plannedModelRestore{
+			data:              modelData,
+			devModelKey:       devModelKey,
+			existing:          existing,
+			normalizedAliases: normalizedAliases,
+		})
+	}
+
+	// Phase 2: validate final entry uniqueness across all untouched existing models,
+	// overwritten models (after releasing their pre-restore entries), and newly created models.
+	// This allows alias swaps/migrations between two overwritten models regardless of backup order.
+	if len(overwrittenOwnerKeys) > 0 {
+		for entry, owner := range entryOwner {
+			if _, overwritten := overwrittenOwnerKeys[owner.ownerKey]; overwritten {
+				delete(entryOwner, entry)
+			}
+		}
+	}
+
+	removeOwner := func(ownerKey string) {
+		for entry, owner := range entryOwner {
+			if owner.ownerKey == ownerKey {
+				delete(entryOwner, entry)
+			}
+		}
+	}
+
+	seenDevModelOwner := make(map[string]string, len(planned))
+	executable := make([]plannedModelRestore, 0, len(planned))
+	for i, item := range planned {
+		var ownerKey string
+		if item.existing != nil {
+			ownerKey = existingOwnerKey(item.existing.ID)
+		} else if prevOwner, dupInBatch := seenDevModelOwner[item.devModelKey]; dupInBatch {
+			switch opts.ModelConflictStrategy {
+			case ConflictStrategySkip:
+				log.Info(ctx, "skipping duplicate model in backup", log.String("model", item.data.ModelID))
+				continue
+			case ConflictStrategyError:
+				return fmt.Errorf("model %s already exists", item.data.ModelID)
+			case ConflictStrategyOverwrite:
+				ownerKey = prevOwner
+			}
+		} else {
+			ownerKey = fmt.Sprintf("new:%d", i)
+		}
+
+		// If the same (developer, modelID) appears multiple times under overwrite, replace its prior entries.
+		removeOwner(ownerKey)
+		for _, entryID := range objects.ModelEntryIDs(item.data.ModelID, item.data.Settings) {
+			if owner, exists := entryOwner[entryID]; exists && owner.ownerKey != ownerKey {
+				return fmt.Errorf("model %s entry %q conflicts with model %q", item.data.ModelID, entryID, owner.modelID)
+			}
+		}
+		entryOwner[item.data.ModelID] = modelEntryOwner{ownerKey: ownerKey, modelID: item.data.ModelID}
+		for _, alias := range item.normalizedAliases {
+			entryOwner[alias] = modelEntryOwner{ownerKey: ownerKey, modelID: item.data.ModelID}
+		}
+		seenDevModelOwner[item.devModelKey] = ownerKey
+		executable = append(executable, item)
+	}
+
+	// Phase 3: apply validated writes.
+	for _, item := range executable {
+		modelData := item.data
+		existing := existingByDevModel[item.devModelKey]
+		if existing != nil {
+			update := db.Model.UpdateOneID(existing.ID).
+				SetName(modelData.Name).
+				SetIcon(modelData.Icon).
+				SetGroup(modelData.Group).
+				SetModelCard(modelData.ModelCard).
+				SetSettings(modelData.Settings).
+				SetStatus(modelData.Status)
+
+			if modelData.Remark != nil {
+				update.SetRemark(*modelData.Remark)
+			} else {
+				update.ClearRemark()
+			}
+
+			saved, err := update.Save(ctx)
+			if err != nil {
+				log.Error(ctx, "failed to restore model",
+					log.String("model", modelData.ModelID),
+					log.Cause(err))
+
+				return fmt.Errorf("failed to restore model %s: %w", modelData.ModelID, err)
+			}
+			existingByDevModel[item.devModelKey] = saved
 		} else {
 			create := db.Model.Create().
 				SetDeveloper(modelData.Developer).
@@ -909,13 +1031,15 @@ func (svc *BackupService) restoreModels(ctx context.Context, db *ent.Client, mod
 				create.SetRemark(*modelData.Remark)
 			}
 
-			if _, err := create.Save(ctx); err != nil {
+			created, err := create.Save(ctx)
+			if err != nil {
 				log.Error(ctx, "failed to create model",
 					log.String("model", modelData.ModelID),
 					log.Cause(err))
 
 				return fmt.Errorf("failed to create model %s: %w", modelData.ModelID, err)
 			}
+			existingByDevModel[item.devModelKey] = created
 		}
 	}
 

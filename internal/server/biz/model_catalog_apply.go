@@ -262,9 +262,6 @@ func (svc *ModelService) updateCatalogPrices(ctx context.Context, source string,
 // across CreateModel, BulkCreateModels, UpdateModel, and catalog imports.
 func acquireModelEntryWriteLock(ctx context.Context, db *ent.Client) error {
 	_, err := authz.RunAsHost(ctx, db, "serialize-model-entry-write", func(hostCtx context.Context) (struct{}, error) {
-		if tx := ent.TxFromContext(ctx); tx != nil {
-			hostCtx = ent.NewTxContext(hostCtx, tx)
-		}
 		return struct{}{}, ent.FromContext(hostCtx).System.Create().
 			SetKey("model_catalog_import_lock").
 			SetValue(uuid.NewString()).
