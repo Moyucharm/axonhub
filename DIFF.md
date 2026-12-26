@@ -8,15 +8,21 @@
 
 | 项目 | 值 |
 |---|---|
-| 本分支 | `自用`（`05de04f9` 整合官方 rc.6，含 `b7219135` 权重优先自适应负载均衡） |
+| 本分支 | `自用`（`05de04f9` 整合官方 rc.6，含 `b7219135` 权重优先自适应负载均衡、公开状态页、模型卡多别名与测试场指纹检测） |
 | 官方仓库 | `https://github.com/looplj/axonhub.git` |
 | 对比基准 | 官方发行 tag `v1.0.0-rc.6`（`8f550466`，2026-12-13） |
 | 当前整合基线提交 | `8f550466` fix(llm): accept the data URL base64 token in any case (#3209) |
 | 上次 unstable 例外 | `upstream-tmp/unstable`（`a037c0bf`，2026-08-27；其后 62 个提交现已由 beta8～beta10 正式发行覆盖） |
-| 自用版本号 | `v1.0.0-rc.6+azusa.v0.6.15`（整合版本 `0.6.14` 未单独发版） |
-| 上次已发布版本 | `v1.0.0-rc.5+azusa.v0.6.14`（`91c633d3`，合并提交 `e423cdc9`） |
+| 自用版本号 | `v1.0.0-rc.6+azusa.v0.6.16` |
+| 上次已发布版本 | `v1.0.0-rc.6+azusa.v0.6.15`（`b4242d00`，合并提交 `05de04f9`） |
 
-### 当前发布 `v1.0.0-rc.6+azusa.v0.6.15`：rc.6 整合与权重优先自适应负载均衡
+### 当前发布 `v1.0.0-rc.6+azusa.v0.6.16`：公开模型状态页、模型卡多入口别名与测试场指纹检测
+
+- 官方基线仍为 [rc.6](https://github.com/looplj/axonhub/releases/tag/v1.0.0-rc.6)（`8f550466`），期间上游无新 release tag。
+- 含 `01dd56aa`（`weight-adaptive` 冷却按渠道实际模型追踪）、`1b2805bb`/`7655592c`/`e7600df3`（公开模型可用性状态页、独立 5 分钟被动探测表 `model_probes`、混合自动发现与统一设置）、`a739b38c`（模型卡多入口别名 `settings.aliases`）、`ef82ef56`（测试场 Dubias 模型指纹检测）及 `7141282e`（锁序、缓存重载、SQL 热度预聚合、备份别名互换与前端表单/状态加固），详见 §3.27–§3.30。
+- 通过 `docker-selfhosted.yml` 构建推送 `ghcr.io/moyucharm/axonhub:v1.0.0-rc.6_azusa.v0.6.16` 与 `latest`（发布与生产部署分离）。启动自动迁移将新增 `model_probes` 聚合缓存表（存在旧版 `model_id` 列结构时自动清理重建），生产升级前应完整备份数据库。
+
+### 上次已发布 `v1.0.0-rc.6+azusa.v0.6.15`：rc.6 整合与权重优先自适应负载均衡
 
 - 仅合入官方 [rc.6](https://github.com/looplj/axonhub/releases/tag/v1.0.0-rc.6)（合并提交 `05de04f9`），相对 rc.5 共 64 个提交，未引入后续 unstable；保留自用修复 `c565fc78`（Bitwarden 表单防护）和 `717f5d21`（SQLite `updated_at` 规范化），取舍见 §2.12。
 - 新增 `b7219135` 权重优先自适应负载均衡策略（`weight-adaptive`），按渠道-模型粒度提供分层健康评分、指数退避冷却与到期单飞试探恢复，详见 §3.27。
@@ -464,12 +470,26 @@ git diff upstream/v1.0.0-rc.6 自用 --stat
 ### 3.27 权重优先自适应负载均衡策略（`b7219135`）
 
 - **调度与冷却语义**：新增 `weight-adaptive` 策略，以渠道权重为健康态排序优先级（健康层固定 3000 分，冷却层落在 `(0, 500]`，均严格高于限流耗尽惩罚 `-10000`）。仅在离开失败渠道或耗尽重试时提交渠道-模型粒度退避冷却（`1m → 2m → 4m → 8m → 15m` 封顶，30 分钟空闲自动重置），冷却期内并发老会话不重复叠加阶梯；冷却到期后由新会话以单飞试探租约探测恢复，老会话继续遵循粘性策略。
-- **覆盖范围与前端**：后端接入对话编排器、Realtime、Responses 健康记录与测试器，并支持系统级/模型级/API Key 模板与 Profile 配置项及中英文文案。
+- **覆盖范围与前端**：后端接入对话编排器、Realtime、Responses 健康记录与测试器，并支持系统级/模型级/API Key 模板与 Profile 配置项及中英文文案。`01dd56aa` 补齐按渠道实际模型粒度追踪冷却键。
 - **验证**：`go test ./internal/objects ./internal/server/orchestrator`、`go test ./internal/server/biz -run 'RetryPolicy|LoadBalancer|System'` 及前端单测（652 通过、1 跳过）全部通过。
+
+### 3.28 公开模型可用性状态页与混合自动发现（`1b2805bb`、`7655592c`、`e7600df3`、`7141282e`）
+
+- **被动探测与查询**：新增独立 `model_probes` 表（`probe_key` + `timestamp` 唯一索引，4 天 GC 保留，含旧结构自动清理迁移），按 5 分钟 UTC 窗口被动统计终态 API 请求，独立于渠道探测配置；查询端提供匿名只读接口 `GET /public/model-status`（支持 `1h`/`6h`/`12h`/`24h`/`3d` 展示窗口），通过 24h SQL 热度预聚合 + `ProbeKeyIn` 精准加载与 singleflight 缓存防放大，兼容 `*dialect.DebugDriver`。
+- **混合模式与统一设置**：支持模型卡显式开启公开展示、高频自动发现、自定义排序、隐藏模型与查询时无损别名重定向（支持显式带前缀卡终态消歧与严格写校验）；前端新增免登录 `/status` 页面及与模型管理页共用的统一设置弹窗。
+
+### 3.29 模型卡多入口别名（`a739b38c`、`7141282e`）
+
+- **统一入口路由与校验**：`ModelSettings.Aliases` 支持为单张模型卡绑定最多 50 个入口别名（单条 ≤ 256 字符、禁控制字符），覆盖 `CreateModel`/`BulkCreateModels`/`UpdateModel`/目录导入/备份恢复的全局主 ID 与别名唯一校验；写锁顺序统一为 `systems` → `models` 防止并发死锁。
+- **缓存与接口暴露**：`ModelCacheService` 维护独立于 TTL 的 `aliasToPrimary` O(1) 索引与受影响键精确刷新，主卡缓存陈旧时自动重载；`/v1/models`、`RetrieveModel`、API Key 白名单、价格回退模板与公开状态页均按主 ID 优先、别名次之规则暴露与归因。
+
+### 3.30 测试场 Dubias 模型指纹检测（`ef82ef56`）
+
+- **能力与接口**：引入 `github.com/Ikaleio/dubias/sdk/go v0.4.0`，在管理端新增 `POST /admin/playground/fingerprint` SSE 接口，懒加载参考库并经内部编排器并发/串行采样 3 轮挑战后离线计算模型置信度排名；前端 Playground 新增一键指纹检测弹窗与流式进度展示。
 
 ## 4. 官方差异 — 相对官方发行 tag v1.0.0-rc.6
 
-本次从 `自用@717f5d21` 整合官方 `v1.0.0-rc.6@8f550466`（合并提交 `05de04f9`）。取舍见 §2.12，64 个发行提交见附录 G；整合后合入 `b7219135` 并发布自用版本 `v1.0.0-rc.6+azusa.v0.6.15`。
+本次从 `自用@717f5d21` 整合官方 `v1.0.0-rc.6@8f550466`（合并提交 `05de04f9`）。取舍见 §2.12，64 个发行提交见附录 G；整合后发布 `v1.0.0-rc.6+azusa.v0.6.15`（`b4242d00`），本轮基于同一官方基线发布 `v1.0.0-rc.6+azusa.v0.6.16`。
 
 rc.5 记录：当时从 `自用@253794a3`（保留 `441acd63`，回退 `bfa1476f`）整合官方 `v1.0.0-rc.5@32e476e1`，取舍见 §2.11，71 个正式发行提交见附录 F。整合提交 `e423cdc9`，后续自用版本为 `v1.0.0-rc.5+azusa.v0.6.14`。
 
