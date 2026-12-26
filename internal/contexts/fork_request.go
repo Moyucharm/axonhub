@@ -19,5 +19,6 @@ func ForkRequest(ctx context.Context) context.Context {
 	}
 	parent.mu.RUnlock()
 	ctx = context.WithValue(ctx, containerContextKey, child)
+	ctx = WithStickyKeySlot(ctx)
 	return WithRequestRecordObserver(ctx, func(int) {})
 }

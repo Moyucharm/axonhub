@@ -3,6 +3,7 @@ package contexts
 import (
 	"context"
 	"slices"
+	"sync"
 
 	"github.com/looplj/axonhub/internal/authz/identity"
 	"github.com/looplj/axonhub/internal/ent"
@@ -244,6 +245,66 @@ func GetRequestHookState(ctx context.Context) any {
 	container.mu.RLock()
 	defer container.mu.RUnlock()
 	return container.RequestHookState
+}
+
+type stickyKeySlot struct {
+	mu  sync.RWMutex
+	key string
+}
+
+type stickyKeyContextKey struct{}
+
+// WithStickyKeySlot installs a fresh, request-scoped mutable slot for the
+// fallback routing sticky key. Unlike contextContainer, a new slot is always
+// created per request so concurrent or sequential requests sharing a parent
+// context (such as Responses WebSocket connections) cannot overwrite each other.
+func WithStickyKeySlot(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, stickyKeyContextKey{}, &stickyKeySlot{})
+}
+
+// WithStickyKey installs a fresh request-scoped sticky key slot initialized to key.
+func WithStickyKey(ctx context.Context, key string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, stickyKeyContextKey{}, &stickyKeySlot{key: key})
+}
+
+// SetStickyKey stores the fallback routing sticky key in the current request's
+// isolated sticky slot installed by WithStickyKeySlot or WithStickyKey.
+func SetStickyKey(ctx context.Context, key string) {
+	if ctx == nil {
+		return
+	}
+	slot, ok := ctx.Value(stickyKeyContextKey{}).(*stickyKeySlot)
+	if !ok || slot == nil {
+		return
+	}
+	slot.mu.Lock()
+	slot.key = key
+	slot.mu.Unlock()
+}
+
+// GetStickyKey retrieves the fallback routing sticky key from the current request's sticky slot.
+func GetStickyKey(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	slot, ok := ctx.Value(stickyKeyContextKey{}).(*stickyKeySlot)
+	if !ok || slot == nil {
+		return "", false
+	}
+	slot.mu.RLock()
+	key := slot.key
+	slot.mu.RUnlock()
+	if key != "" {
+		return key, true
+	}
+
+	return "", false
 }
 
 // GetProjectID retrieves the project ID from the context.

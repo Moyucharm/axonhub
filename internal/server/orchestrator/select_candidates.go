@@ -23,6 +23,7 @@ func selectCandidates(inbound *PersistentInboundTransformer, quotaProvider Provi
 		}
 
 		selector := inbound.state.CandidateSelector
+		_, isSpecifiedChannel := selector.(*SpecifiedChannelSelector)
 
 		// Project-level profile filtering (upper boundary)
 		if inbound.state.APIKey != nil {
@@ -67,7 +68,7 @@ func selectCandidates(inbound *PersistentInboundTransformer, quotaProvider Provi
 		gate := NewQuotaRoutingGate(quotaProvider, settings.QuotaRouting)
 
 		if len(inbound.state.LoadBalancers) > 0 {
-			selector = WithRoutingPolicyLoadBalancedSelector(
+			lbSelector := WithRoutingPolicyLoadBalancedSelector(
 				selector,
 				inbound.state.LoadBalancers,
 				&settings.RetryPolicy,
@@ -76,6 +77,9 @@ func selectCandidates(inbound *PersistentInboundTransformer, quotaProvider Provi
 				&inbound.state.RoutingPolicy,
 				gate,
 			)
+			lbSelector.disableFallbackSticky = isSpecifiedChannel
+			lbSelector.responsesContinuation = inbound.state.ResponsesContinuation
+			selector = lbSelector
 		} else {
 			selector = WithQuotaRoutingSelector(selector, gate)
 		}

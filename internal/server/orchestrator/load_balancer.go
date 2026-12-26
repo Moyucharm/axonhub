@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"math/rand/v2"
 	"os"
 	"strings"
 	"time"
@@ -110,7 +111,8 @@ type ChannelDecision struct {
 	// FinalRank is the final ranking (1 = highest priority)
 	FinalRank int
 
-	metrics *biz.AggregatedMetrics
+	metrics  *biz.AggregatedMetrics
+	tieBreak uint64
 }
 
 // DecisionLog represents a complete load balancing decision.
@@ -201,6 +203,7 @@ type candidateScore struct {
 	score     float64
 	index     int
 	metrics   *biz.AggregatedMetrics
+	tieBreak  uint64
 }
 
 // Sort sorts candidates according to the configured strategies.
@@ -245,6 +248,7 @@ type weightAdaptiveScoredCandidate struct {
 	hardUnavailable bool
 	priority        int
 	originalIndex   int
+	tieBreak        uint64
 }
 
 // scoreWeightAdaptiveCandidates reorders each candidate's internal Models once
@@ -293,6 +297,7 @@ func (lb *LoadBalancer) scoreWeightAdaptiveCandidates(
 			hardUnavailable: hardUnavailable,
 			priority:        c.Priority,
 			originalIndex:   i,
+			tieBreak:        rand.Uint64(),
 		}
 	}
 
@@ -345,6 +350,8 @@ func (lb *LoadBalancer) sortProduction(
 	topK int,
 	trackSelection bool,
 ) []*ChannelModelsCandidate {
+	isWeightAdaptive := lb.weightAdaptiveStrategy() != nil
+
 	scored := make([]candidateScore, len(candidates))
 	for i, c := range candidates {
 		metrics, _ := lb.channelMetrics(ctx, c.Channel)
@@ -355,11 +362,17 @@ func (lb *LoadBalancer) sortProduction(
 			totalScore += scoreStrategyCandidate(ctx, strategy, c, metrics)
 		}
 
+		var tieBreak uint64
+		if isWeightAdaptive {
+			tieBreak = rand.Uint64()
+		}
+
 		scored[i] = candidateScore{
 			candidate: c,
 			score:     totalScore,
 			index:     i,
 			metrics:   metrics,
+			tieBreak:  tieBreak,
 		}
 	}
 
@@ -371,7 +384,8 @@ func (lb *LoadBalancer) sortProduction(
 	// Use partial sort to efficiently get top k candidates
 	// Sort by total score descending (higher score = higher priority)
 	// When scores are equal, use OrderingWeight as tie-breaker (higher weight = higher priority)
-	// Do NOT use channel ID as tie-breaker to avoid deterministic ordering that causes uneven distribution
+	// For weight-adaptive, break remaining equal-weight ties randomly so initial routing
+	// and equal-weight retries distribute across peers without a fixed channel-ID order.
 	partial.SortFunc(scored, sortK, func(a, b candidateScore) int {
 		if a.score > b.score {
 			return -1
@@ -387,7 +401,18 @@ func (lb *LoadBalancer) sortProduction(
 			}
 		}
 
-		if !lb.weightTieBreaker {
+		if isWeightAdaptive {
+			if a.tieBreak < b.tieBreak {
+				return -1
+			} else if a.tieBreak > b.tieBreak {
+				return 1
+			}
+			if a.index < b.index {
+				return -1
+			} else if a.index > b.index {
+				return 1
+			}
+		} else if !lb.weightTieBreaker {
 			if a.index < b.index {
 				return -1
 			} else if a.index > b.index {
@@ -460,6 +485,8 @@ func (lb *LoadBalancer) sortWithDebug(
 ) []*ChannelModelsCandidate {
 	startTime := time.Now()
 
+	isWeightAdaptive := lb.weightAdaptiveStrategy() != nil
+
 	// Calculate detailed scores for each candidate
 	decisions := make([]ChannelDecision, len(candidates))
 	for i, c := range candidates {
@@ -484,6 +511,11 @@ func (lb *LoadBalancer) sortWithDebug(
 			totalScore += score
 		}
 
+		var tieBreak uint64
+		if isWeightAdaptive {
+			tieBreak = rand.Uint64()
+		}
+
 		decisions[i] = ChannelDecision{
 			Channel:        c.Channel,
 			OriginalIndex:  i,
@@ -491,6 +523,7 @@ func (lb *LoadBalancer) sortWithDebug(
 			StrategyScores: strategyScores,
 			FinalRank:      0, // Will be set after sorting
 			metrics:        metrics,
+			tieBreak:       tieBreak,
 		}
 	}
 
@@ -518,7 +551,18 @@ func (lb *LoadBalancer) sortWithDebug(
 			}
 		}
 
-		if !lb.weightTieBreaker {
+		if isWeightAdaptive {
+			if a.tieBreak < b.tieBreak {
+				return -1
+			} else if a.tieBreak > b.tieBreak {
+				return 1
+			}
+			if a.OriginalIndex < b.OriginalIndex {
+				return -1
+			} else if a.OriginalIndex > b.OriginalIndex {
+				return 1
+			}
+		} else if !lb.weightTieBreaker {
 			if a.OriginalIndex < b.OriginalIndex {
 				return -1
 			} else if a.OriginalIndex > b.OriginalIndex {

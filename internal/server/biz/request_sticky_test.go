@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/looplj/axonhub/internal/authz"
+	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/ent/channel"
 	"github.com/looplj/axonhub/internal/ent/enttest"
@@ -247,4 +248,133 @@ func TestRequestService_PreviousChannelCacheNotClearedIfDifferentChannelSelected
 	cachedThreadChannelID, err := service.GetPreviousChannelIDByThread(ctx, threadEntity.ID)
 	require.NoError(t, err)
 	require.Equal(t, differentChannelID, cachedThreadChannelID)
+}
+
+func TestRequestService_FallbackStickyKeyLifecycleWithoutTrace(t *testing.T) {
+	cacheConfig := xcache.Config{Mode: xcache.ModeMemory}
+	ctx, client, service := newRequestStickyTestService(t, cacheConfig, cacheConfig)
+
+	proj, err := client.Project.Create().SetName("sticky-no-trace").SetStatus(project.StatusActive).Save(ctx)
+	require.NoError(t, err)
+	ch, err := client.Channel.Create().
+		SetName("sticky-ch").
+		SetType(channel.TypeOpenai).
+		SetBaseURL("https://example.com/v1").
+		SetCredentials(objects.ChannelCredentials{APIKey: "test-key"}).
+		SetSupportedModels([]string{"deepseek-v4.1-flash"}).
+		SetDefaultTestModel("deepseek-v4.1-flash").
+		SetStatus(channel.StatusEnabled).
+		Save(ctx)
+	require.NoError(t, err)
+
+	req, err := client.Request.Create().
+		SetProjectID(proj.ID).
+		SetModelID("deepseek-v4.1-flash").
+		SetFormat("openai/chat_completions").
+		SetRequestBody([]byte(`{}`)).
+		SetStatus(request.StatusProcessing).
+		Save(ctx)
+	require.NoError(t, err)
+
+	stickyKey := "conv-anchor-deadbeef"
+	stickyCtx := contexts.WithStickyKey(ctx, stickyKey)
+
+	service.AssignRequestChannel(stickyCtx, req, ch.ID)
+
+	gotID, err := service.GetPreviousChannelIDByKey(stickyCtx, stickyKey)
+	require.NoError(t, err)
+	require.Equal(t, ch.ID, gotID)
+
+	// Canceled request must keep sticky affinity.
+	require.NoError(t, service.UpdateRequestStatusFromError(stickyCtx, req, context.Canceled, nil))
+	gotID, err = service.GetPreviousChannelIDByKey(stickyCtx, stickyKey)
+	require.NoError(t, err)
+	require.Equal(t, ch.ID, gotID)
+
+	// Pre-execution failure (ChannelID == 0) must NOT wipe an existing healthy fallback sticky cache.
+	preExecReq, err := client.Request.Create().
+		SetProjectID(proj.ID).
+		SetModelID("deepseek-v4.1-flash").
+		SetFormat("openai/chat_completions").
+		SetRequestBody([]byte(`{}`)).
+		SetStatus(request.StatusProcessing).
+		Save(ctx)
+	require.NoError(t, err)
+	require.Zero(t, preExecReq.ChannelID)
+	require.NoError(t, service.UpdateRequestStatusFromError(stickyCtx, preExecReq, errors.New("plugin overloaded"), nil))
+	gotID, err = service.GetPreviousChannelIDByKey(stickyCtx, stickyKey)
+	require.NoError(t, err)
+	require.Equal(t, ch.ID, gotID)
+
+	// If a newer request moved sticky to another channel, older failure must not erase it.
+	service.setPreviousStickyChannelID(stickyCtx, stickyKey, ch.ID+100)
+	require.NoError(t, service.UpdateRequestStatusFromError(stickyCtx, req, errors.New("old failed"), nil))
+	gotID, err = service.GetPreviousChannelIDByKey(stickyCtx, stickyKey)
+	require.NoError(t, err)
+	require.Equal(t, ch.ID+100, gotID)
+
+	// Matching channel failure clears the fallback sticky key.
+	service.setPreviousStickyChannelID(stickyCtx, stickyKey, ch.ID)
+	require.NoError(t, service.UpdateRequestStatusFromError(stickyCtx, req, errors.New("upstream failed"), nil))
+	gotID, err = service.GetPreviousChannelIDByKey(stickyCtx, stickyKey)
+	require.NoError(t, err)
+	require.Zero(t, gotID)
+}
+
+func TestRequestService_FallbackStickyKeyUsesRedisCache(t *testing.T) {
+	mr := miniredis.RunT(t)
+	systemCacheConfig := xcache.Config{Mode: xcache.ModeMemory}
+	requestCacheConfig := xcache.Config{
+		Mode: xcache.ModeRedis,
+		Redis: xredis.Config{
+			Addr: mr.Addr(),
+		},
+	}
+	ctx, client, service := newRequestStickyTestService(t, systemCacheConfig, requestCacheConfig)
+
+	proj, err := client.Project.Create().SetName("sticky-redis").SetStatus(project.StatusActive).Save(ctx)
+	require.NoError(t, err)
+	ch, err := client.Channel.Create().
+		SetName("sticky-redis-ch").
+		SetType(channel.TypeOpenai).
+		SetBaseURL("https://example.com/v1").
+		SetCredentials(objects.ChannelCredentials{APIKey: "test-key"}).
+		SetSupportedModels([]string{"deepseek-v4.1-flash"}).
+		SetDefaultTestModel("deepseek-v4.1-flash").
+		SetStatus(channel.StatusEnabled).
+		Save(ctx)
+	require.NoError(t, err)
+
+	req, err := client.Request.Create().
+		SetProjectID(proj.ID).
+		SetModelID("deepseek-v4.1-flash").
+		SetFormat("openai/chat_completions").
+		SetRequestBody([]byte(`{}`)).
+		SetStatus(request.StatusProcessing).
+		Save(ctx)
+	require.NoError(t, err)
+
+	stickyKey := "redis-anchor-1234"
+	stickyCtx := contexts.WithStickyKey(ctx, stickyKey)
+	service.AssignRequestChannel(stickyCtx, req, ch.ID)
+
+	stickySuffix := buildPreviousStickyChannelCacheKey(stickyKey)
+	var redisKey string
+	for _, k := range mr.Keys() {
+		if strings.HasSuffix(k, stickySuffix) {
+			redisKey = k
+			break
+		}
+	}
+	require.NotEmpty(t, redisKey)
+	require.Equal(t, 30*time.Minute, mr.TTL(redisKey))
+
+	gotID, err := service.GetPreviousChannelIDByKey(stickyCtx, stickyKey)
+	require.NoError(t, err)
+	require.Equal(t, ch.ID, gotID)
+
+	require.NoError(t, service.UpdateRequestStatusFromError(stickyCtx, req, errors.New("upstream failed"), nil))
+	gotID, err = service.GetPreviousChannelIDByKey(stickyCtx, stickyKey)
+	require.NoError(t, err)
+	require.Zero(t, gotID)
 }

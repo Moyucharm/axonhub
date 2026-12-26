@@ -534,3 +534,36 @@ func TestContextContainerWithOtherValues(t *testing.T) {
 		t.Error("Our context values should also be accessible")
 	}
 }
+
+func TestStickyKeySlot_IsolationAcrossSharedParentContainer(t *testing.T) {
+	// Simulate a long-lived parent context (e.g. Responses WebSocket connection)
+	// that already carries a shared contextContainer.
+	parent := EnsureContainer(WithProjectID(t.Context(), 1))
+
+	streamA := WithStickyKeySlot(parent)
+	streamB := WithStickyKeySlot(parent)
+
+	SetStickyKey(streamA, "sticky-stream-a")
+	SetStickyKey(streamB, "sticky-stream-b")
+
+	gotA, okA := GetStickyKey(streamA)
+	gotB, okB := GetStickyKey(streamB)
+	if !okA || gotA != "sticky-stream-a" {
+		t.Fatalf("expected streamA sticky key sticky-stream-a, got %q (ok=%v)", gotA, okA)
+	}
+	if !okB || gotB != "sticky-stream-b" {
+		t.Fatalf("expected streamB sticky key sticky-stream-b, got %q (ok=%v)", gotB, okB)
+	}
+
+	// Sequential turn starting with a fresh slot must not see previous keys.
+	nextTurn := WithStickyKeySlot(parent)
+	if got, ok := GetStickyKey(nextTurn); ok || got != "" {
+		t.Fatalf("expected empty sticky key for fresh slot, got %q (ok=%v)", got, ok)
+	}
+
+	// Clearing a slot empties it cleanly.
+	SetStickyKey(streamA, "")
+	if got, ok := GetStickyKey(streamA); ok || got != "" {
+		t.Fatalf("expected cleared sticky key, got %q (ok=%v)", got, ok)
+	}
+}

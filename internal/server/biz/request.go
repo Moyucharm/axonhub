@@ -2101,8 +2101,32 @@ func (s *RequestService) GetPreviousChannelIDByThread(ctx context.Context, threa
 	return 0, nil
 }
 
+// GetPreviousChannelIDByKey retrieves the most recently selected channel for a
+// request-derived fallback sticky key (e.g. prompt_cache_key or conversation
+// prefix anchor). Returns 0 if none is cached.
+func (s *RequestService) GetPreviousChannelIDByKey(ctx context.Context, stickyKey string) (int, error) {
+	if stickyKey == "" {
+		return 0, nil
+	}
+
+	cacheKey := buildPreviousStickyChannelCacheKey(stickyKey)
+	if channelID, err := s.previousChannelCache.Get(ctx, cacheKey); err == nil {
+		return channelID, nil
+	}
+
+	return 0, nil
+}
+
 func (s *RequestService) cachePreviousChannelForRequest(ctx context.Context, req *ent.Request) {
-	if req == nil || req.ChannelID == 0 || req.TraceID == 0 {
+	if req == nil || req.ChannelID == 0 {
+		return
+	}
+
+	if stickyKey, ok := contexts.GetStickyKey(ctx); ok && stickyKey != "" {
+		s.setPreviousStickyChannelID(ctx, stickyKey, req.ChannelID)
+	}
+
+	if req.TraceID == 0 {
 		return
 	}
 
@@ -2135,12 +2159,29 @@ func (s *RequestService) setPreviousThreadChannelID(ctx context.Context, threadI
 	s.setPreviousChannelCache(ctx, buildPreviousThreadChannelCacheKey(threadID), channelID, 30*time.Minute)
 }
 
+func (s *RequestService) setPreviousStickyChannelID(ctx context.Context, stickyKey string, channelID int) {
+	s.setPreviousChannelCache(ctx, buildPreviousStickyChannelCacheKey(stickyKey), channelID, 30*time.Minute)
+}
+
 func (s *RequestService) setPreviousChannelCache(ctx context.Context, cacheKey string, channelID int, expiration time.Duration) {
 	_ = s.previousChannelCache.Set(ctx, cacheKey, channelID, store.WithExpiration(expiration))
 }
 
 func (s *RequestService) clearPreviousChannelForRequest(ctx context.Context, req *ent.Request) {
-	if req == nil || req.TraceID == 0 {
+	if req == nil {
+		return
+	}
+
+	// Only clear the fallback sticky cache once a channel was actually assigned
+	// to this request; pre-execution failures (ChannelID == 0) must not wipe an
+	// existing healthy sticky affinity.
+	if req.ChannelID != 0 {
+		if stickyKey, ok := contexts.GetStickyKey(ctx); ok && stickyKey != "" {
+			s.deletePreviousStickyChannelID(ctx, stickyKey, req.ChannelID)
+		}
+	}
+
+	if req.TraceID == 0 {
 		return
 	}
 
@@ -2171,6 +2212,10 @@ func (s *RequestService) deletePreviousThreadChannelID(ctx context.Context, thre
 	s.deletePreviousChannelIfMatches(ctx, buildPreviousThreadChannelCacheKey(threadID), channelID)
 }
 
+func (s *RequestService) deletePreviousStickyChannelID(ctx context.Context, stickyKey string, channelID int) {
+	s.deletePreviousChannelIfMatches(ctx, buildPreviousStickyChannelCacheKey(stickyKey), channelID)
+}
+
 func (s *RequestService) deletePreviousChannelIfMatches(ctx context.Context, cacheKey string, channelID int) {
 	if channelID != 0 {
 		if cachedChannelID, err := s.previousChannelCache.Get(ctx, cacheKey); err == nil && cachedChannelID != channelID {
@@ -2186,4 +2231,8 @@ func buildPreviousTraceChannelCacheKey(traceID int) string {
 
 func buildPreviousThreadChannelCacheKey(threadID int) string {
 	return fmt.Sprintf("axonhub:routing:previous-channel:v1:thread:%d", threadID)
+}
+
+func buildPreviousStickyChannelCacheKey(stickyKey string) string {
+	return fmt.Sprintf("axonhub:routing:previous-channel:v1:sticky:%s", stickyKey)
 }

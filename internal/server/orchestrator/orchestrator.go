@@ -246,6 +246,9 @@ func (processor *ChatCompletionOrchestrator) Process(ctx context.Context, reques
 	// API key providers cannot return a derived context, so install the shared
 	// request container before provider selection mutates it.
 	ctx = contexts.EnsureContainer(ctx)
+	// Install an isolated per-request sticky slot so concurrent or sequential
+	// requests sharing a parent context (e.g. Responses WebSocket) never collide.
+	ctx = contexts.WithStickyKeySlot(ctx)
 
 	// Install a request-scoped memo so cost injection and usage-log creation share
 	// a single model-library price lookup instead of repeating it per calculation.

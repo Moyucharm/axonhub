@@ -21,6 +21,7 @@ import (
 	"github.com/looplj/axonhub/internal/objects"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
+	"github.com/looplj/axonhub/llm/transformer/shared"
 )
 
 // ChannelModelsCandidate represents a resolved channel and its matched model entries.
@@ -68,6 +69,13 @@ type CandidateSelector interface {
 type PreviousChannelProvider interface {
 	GetPreviousChannelID(ctx context.Context, traceID int) (int, error)
 	GetPreviousChannelIDByThread(ctx context.Context, threadID int) (int, error)
+}
+
+// FallbackStickyChannelProvider is an optional extension of PreviousChannelProvider
+// for request-derived sticky keys (prompt_cache_key or conversation prefix anchor)
+// when explicit trace/thread affinity is absent or points to a channel for a different model.
+type FallbackStickyChannelProvider interface {
+	GetPreviousChannelIDByKey(ctx context.Context, stickyKey string) (int, error)
 }
 
 // associationCacheEntry stores cached association resolution results.
@@ -696,6 +704,8 @@ type LoadBalancedSelector struct {
 	apiKey                  *ent.APIKey
 	effectiveRoutingPolicy  *EffectiveRoutingPolicy
 	quotaGate               *QuotaRoutingGate
+	disableFallbackSticky   bool
+	responsesContinuation   *responsesContinuation
 }
 
 // WithLoadBalancedSelector creates a selector that applies load balancing to sort candidates.
@@ -794,9 +804,36 @@ func (s *LoadBalancedSelector) selectCandidates(ctx context.Context, req *llm.Re
 		requiredCount = 1 + retryPolicy.MaxChannelRetries
 	}
 
+	waStrategy := loadBalancer.weightAdaptiveStrategy()
+	enableFallbackSticky := waStrategy != nil && !s.disableFallbackSticky
+	if _, ok := s.wrapped.(*SpecifiedChannelSelector); ok {
+		enableFallbackSticky = false
+	}
+
 	stickyID, stickyOK := 0, false
 	if traceStickyMode == biz.TraceStickyPreferPreviousChannel {
-		stickyID, stickyOK = s.resolveStickyChannelID(ctx, req, candidates)
+		stickyID, stickyOK = s.resolveStickyChannelID(ctx, req, enableFallbackSticky, candidates)
+	} else {
+		contexts.SetStickyKey(ctx, "")
+	}
+
+	continuationPinID := 0
+	if waStrategy != nil {
+		if originID, stateful := s.resolveResponsesContinuationOrigin(ctx); originID != 0 && hasCandidateChannelID(candidates, originID) {
+			if stateful {
+				// Stateful continuations (e.g. native Responses WebSocket or incomplete
+				// delta records without a full snapshot) must stay on their origin
+				// channel even when random equal-weight selection would trim it out.
+				continuationPinID = originID
+				stickyID = originID
+			} else if enableFallbackSticky && traceStickyMode == biz.TraceStickyPreferPreviousChannel && !stickyOK {
+				// Complete-history Responses continuations without explicit trace/thread/
+				// prompt_cache_key skip delta message hashing; reuse the origin channel
+				// as fallback sticky affinity while keeping equal-weight peers as fallbacks.
+				stickyID = originID
+				stickyOK = true
+			}
+		}
 	}
 
 	var quotaFallback []*ChannelModelsCandidate
@@ -806,16 +843,16 @@ func (s *LoadBalancedSelector) selectCandidates(ctx context.Context, req *llm.Re
 		quotaFallback = quotaFallbackCandidates(lastResort, quotaFallbackLimit(retryPolicy))
 	}
 
-	if len(quotaFallback) > 0 {
-		if wa := loadBalancer.weightAdaptiveStrategy(); wa != nil {
-			quotaFallback = wa.ReorderCandidatesModels(quotaFallback, req.Model)
-		}
+	if len(quotaFallback) > 0 && waStrategy != nil {
+		quotaFallback = waStrategy.ReorderCandidatesModels(quotaFallback, req.Model)
 	}
 
 	// Prefer the parent only after quota admission, before load balancing trims
 	// the candidate list to fit the retry budget.
-	waStrategy := loadBalancer.weightAdaptiveStrategy()
 	pinned, remaining := extractStickyCandidate(candidates, guardianReviewParentChannelID(ctx))
+	if pinned == nil && continuationPinID != 0 {
+		pinned, remaining = s.pinStickyCandidate(candidates, continuationPinID, true)
+	}
 	if pinned == nil && stickyOK {
 		pinned, remaining = s.pinStickyCandidate(candidates, stickyID, waStrategy != nil)
 		if pinned != nil {
@@ -865,31 +902,36 @@ func resolveLoadBalancer(loadBalancers map[string]*LoadBalancer, strategy string
 }
 
 // resolveStickyChannelID selects the previous trace channel first, then the
-// previous thread channel. When candidates are supplied, it preserves the
-// old behavior of falling through to the thread when the trace channel is not
-// among the candidates.
+// previous thread channel. When enableFallbackSticky is true (weight-adaptive
+// strategy), it also derives a scoped request sticky key (prompt_cache_key or
+// conversation prefix anchor) so multi-turn clients without explicit Trace/Thread
+// headers and mixed-model traces preserve channel affinity.
 func (s *LoadBalancedSelector) resolveStickyChannelID(
 	ctx context.Context,
 	req *llm.Request,
+	enableFallbackSticky bool,
 	candidateSets ...[]*ChannelModelsCandidate,
 ) (int, bool) {
 	if s.previousChannelProvider == nil {
+		contexts.SetStickyKey(ctx, "")
 		return 0, false
 	}
 	if len(candidateSets) > 0 && len(candidateSets[0]) == 0 {
+		contexts.SetStickyKey(ctx, "")
 		return 0, false
 	}
 	hasCandidate := func(channelID int) bool {
 		if len(candidateSets) == 0 {
 			return channelID != 0
 		}
-		for _, candidate := range candidateSets[0] {
-			if candidate != nil && candidate.Channel != nil && candidate.Channel.ID == channelID {
-				return true
-			}
-		}
-		return false
+		return hasCandidateChannelID(candidateSets[0], channelID)
 	}
+
+	var stickyKey string
+	if enableFallbackSticky {
+		stickyKey = deriveRequestStickyKey(ctx, req)
+	}
+	contexts.SetStickyKey(ctx, stickyKey)
 
 	if trace, ok := contexts.GetTrace(ctx); ok && trace != nil {
 		channelID, err := s.previousChannelProvider.GetPreviousChannelID(ctx, trace.ID)
@@ -907,21 +949,56 @@ func (s *LoadBalancedSelector) resolveStickyChannelID(
 		threadID = trace.ThreadID
 	}
 
-	if threadID == 0 {
-		return 0, false
+	if threadID != 0 {
+		channelID, err := s.previousChannelProvider.GetPreviousChannelIDByThread(ctx, threadID)
+		if err != nil {
+			log.Warn(ctx, "failed to get previous thread channel", log.Int("thread_id", threadID), log.Cause(err))
+		} else if hasCandidate(channelID) {
+			return channelID, true
+		}
 	}
 
-	channelID, err := s.previousChannelProvider.GetPreviousChannelIDByThread(ctx, threadID)
-	if err != nil {
-		log.Warn(ctx, "failed to get previous thread channel", log.Int("thread_id", threadID), log.Cause(err))
-		return 0, false
+	if enableFallbackSticky && stickyKey != "" {
+		if fallbackProvider, ok := s.previousChannelProvider.(FallbackStickyChannelProvider); ok {
+			channelID, err := fallbackProvider.GetPreviousChannelIDByKey(ctx, stickyKey)
+			if err != nil {
+				log.Warn(ctx, "failed to get previous sticky channel", log.String("sticky_key", stickyKey), log.Cause(err))
+			} else if hasCandidate(channelID) {
+				return channelID, true
+			}
+		}
 	}
 
-	if !hasCandidate(channelID) {
+	return 0, false
+}
+
+func hasCandidateChannelID(candidates []*ChannelModelsCandidate, channelID int) bool {
+	if channelID == 0 {
+		return false
+	}
+	for _, candidate := range candidates {
+		if candidate != nil && candidate.Channel != nil && candidate.Channel.ID == channelID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *LoadBalancedSelector) resolveResponsesContinuationOrigin(ctx context.Context) (int, bool) {
+	c := s.responsesContinuation
+	if c == nil || c.previous == "" {
 		return 0, false
 	}
-
-	return channelID, true
+	if _, ok := shared.GetSessionScope(ctx); !ok {
+		return 0, false
+	}
+	if c.owner == nil {
+		c.owner = loadResponsesContinuationOwner(ctx, c)
+	}
+	if c.owner == nil || c.owner.Origin.ChannelID == 0 {
+		return 0, false
+	}
+	return c.owner.Origin.ChannelID, c.owner.Snapshot == nil
 }
 
 func (s *LoadBalancedSelector) pinStickyCandidate(
@@ -1209,15 +1286,12 @@ func (s *LoadBalancedSelector) sortWeightAdaptiveCandidates(
 			return 0
 		}
 
-		comparePriorityFirst := func(a, b weightAdaptiveScoredCandidate) int {
-			if a.priority != b.priority {
-				if a.priority < b.priority {
-					return -1
-				}
-				return 1
+		compareTieBreak := func(a, b weightAdaptiveScoredCandidate) int {
+			if a.tieBreak < b.tieBreak {
+				return -1
 			}
-			if cmp := compareByCompositeScore(a, b); cmp != 0 {
-				return cmp
+			if a.tieBreak > b.tieBreak {
+				return 1
 			}
 			if a.originalIndex < b.originalIndex {
 				return -1
@@ -1229,6 +1303,20 @@ func (s *LoadBalancedSelector) sortWeightAdaptiveCandidates(
 			return 0
 		}
 
+		comparePriorityFirst := func(a, b weightAdaptiveScoredCandidate) int {
+			if a.priority != b.priority {
+				if a.priority < b.priority {
+					return -1
+				}
+				return 1
+			}
+			if cmp := compareByCompositeScore(a, b); cmp != 0 {
+				return cmp
+			}
+
+			return compareTieBreak(a, b)
+		}
+
 		// Healthy/probe-ready and hard-unavailable layers honor association priority
 		// first and full composite score within each priority group.
 		slices.SortStableFunc(healthyLayer, comparePriorityFirst)
@@ -1236,7 +1324,7 @@ func (s *LoadBalancedSelector) sortWeightAdaptiveCandidates(
 
 		// When every candidate is cooling across priorities, order by full composite
 		// score (matching single-priority LoadBalancer.Sort) and fall back to
-		// association priority and input order on ties.
+		// association priority, random equal-weight tie-break, and input order on ties.
 		slices.SortStableFunc(coolingLayer, func(a, b weightAdaptiveScoredCandidate) int {
 			if cmp := compareByCompositeScore(a, b); cmp != 0 {
 				return cmp
@@ -1247,14 +1335,8 @@ func (s *LoadBalancedSelector) sortWeightAdaptiveCandidates(
 				}
 				return 1
 			}
-			if a.originalIndex < b.originalIndex {
-				return -1
-			}
-			if a.originalIndex > b.originalIndex {
-				return 1
-			}
 
-			return 0
+			return compareTieBreak(a, b)
 		})
 
 		result = make([]*ChannelModelsCandidate, 0, min(requiredCount, len(scored)))
