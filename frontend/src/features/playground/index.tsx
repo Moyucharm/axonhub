@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { IconTrash, IconRefresh } from '@tabler/icons-react';
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport, type ChatStatus, type FileUIPart } from 'ai';
-import { ImagePlus, MessageSquare, RefreshCcw, Copy } from 'lucide-react';
+import { Fingerprint, ImagePlus, MessageSquare, RefreshCcw, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { useAuthStore } from '@/stores/authStore';
@@ -40,6 +40,7 @@ import { AutoCompleteSelect } from '@/components/auto-complete-select';
 import { useAllChannelSummarys } from '@/features/channels/data/channels';
 import { useQueryModels } from '@/features/models/data/models';
 import { readSelection, resolveSelection, writeSelection, type PlaygroundModelSource } from './selection';
+import { FingerprintDialog } from './fingerprint/fingerprint-dialog';
 
 function PlaygroundImageButton() {
   const { t } = useTranslation();
@@ -165,6 +166,7 @@ export default function Playground() {
   );
 
   const [input, setInput] = useState('');
+  const [fingerprintOpen, setFingerprintOpen] = useState(false);
 
   const { messages, sendMessage, status, setMessages, regenerate, stop } = useChat({
     transport: new DefaultChatTransport({
@@ -374,6 +376,11 @@ export default function Playground() {
     }));
   }, [channelsData, isModelGatewaySource, modelPageModelOptions, selectedChannel]);
 
+  const selectedChannelName = useMemo(() => {
+    if (!selectedChannel) return '';
+    return channelOptions.find((option) => option.value === selectedChannel)?.label ?? '';
+  }, [channelOptions, selectedChannel]);
+
   const selectedModelSourceLoading = isModelGatewaySource ? modelsLoading : channelsLoading;
 
   // 处理渠道选择，自动选第一个模型
@@ -557,6 +564,16 @@ export default function Playground() {
 
           <div className='space-y-2 border-t p-4'>
             <Button
+              onClick={() => setFingerprintOpen(true)}
+              variant='secondary'
+              className='h-9 w-full text-xs'
+              disabled={isLoading || !model}
+            >
+              <Fingerprint className='mr-2 h-3.5 w-3.5' />
+              {t('playground.fingerprint.button')}
+            </Button>
+
+            <Button
               onClick={handleRetry}
               variant='outline'
               className='h-9 w-full text-xs'
@@ -686,6 +703,15 @@ export default function Playground() {
           </div>
         </div>
       </div>
+      <FingerprintDialog
+        open={fingerprintOpen}
+        onOpenChange={setFingerprintOpen}
+        modelSource={modelSource}
+        channelId={selectedChannel}
+        channelName={selectedChannelName}
+        model={model}
+        projectId={selectedProjectId}
+      />
     </TooltipProvider>
   );
 }

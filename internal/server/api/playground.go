@@ -21,6 +21,7 @@ import (
 	"github.com/looplj/axonhub/llm/httpclient"
 	"github.com/looplj/axonhub/llm/transformer"
 	"github.com/looplj/axonhub/llm/transformer/aisdk"
+	"github.com/looplj/axonhub/llm/transformer/openai"
 )
 
 type PlaygroundResponseError struct {
@@ -53,9 +54,26 @@ type PlaygroundHandlersParams struct {
 type PlaygroundHandlers struct {
 	ChannelService             *biz.ChannelService
 	ChatCompletionOrchestrator *orchestrator.ChatCompletionOrchestrator
+	FingerprintOrchestrator    *orchestrator.FingerprintOrchestrator
 }
 
 func NewPlaygroundHandlers(params PlaygroundHandlersParams) *PlaygroundHandlers {
+	fingerprintChat := orchestrator.NewChatCompletionOrchestrator(
+		params.ChannelService,
+		params.DefaultSelector,
+		params.RequestService,
+		params.HttpClient,
+		openai.NewInboundTransformer(),
+		params.SystemService,
+		params.UsageLogService,
+		params.PromptService,
+		params.QuotaService,
+		params.PromptProtectionRuleService,
+		params.LiveStreamRegistry,
+		params.ChannelLimiterManager,
+		params.ProviderQuotaStatusProvider,
+		orchestratorPlugins(params.PluginManager))
+
 	return &PlaygroundHandlers{
 		ChannelService: params.ChannelService,
 		ChatCompletionOrchestrator: orchestrator.NewChatCompletionOrchestrator(
@@ -73,6 +91,10 @@ func NewPlaygroundHandlers(params PlaygroundHandlersParams) *PlaygroundHandlers 
 			params.ChannelLimiterManager,
 			params.ProviderQuotaStatusProvider,
 			orchestratorPlugins(params.PluginManager)),
+		FingerprintOrchestrator: orchestrator.NewFingerprintOrchestrator(
+			params.ChannelService,
+			fingerprintChat,
+		),
 	}
 }
 

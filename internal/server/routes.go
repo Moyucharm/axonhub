@@ -167,6 +167,13 @@ func SetupRoutes(server *Server, handlers Handlers, client *ent.Client, services
 			middleware.WithSource(request.SourcePlayground),
 			handlers.Playground.ChatCompletion,
 		)
+		adminGroup.POST(
+			"/playground/fingerprint",
+			middleware.WithLLMTimeout(server.Config.LLMRequestTimeout, server.Config.LLMStreamRequestTimeout),
+			middleware.WithStreamIdleTimeout(server.Config.LLMStreamIdleTimeout),
+			middleware.WithSource(request.SourcePlayground),
+			handlers.Playground.Fingerprint,
+		)
 
 		adminGroup.GET(
 			"/requests/:request_id/content",

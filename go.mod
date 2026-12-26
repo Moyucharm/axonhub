@@ -9,6 +9,7 @@ require (
 	entgo.io/contrib v0.7.1-0.20260306055004-3625dcc2e035
 	entgo.io/ent v0.14.6
 	github.com/99designs/gqlgen v0.17.86
+	github.com/Ikaleio/dubias/sdk/go v0.4.0
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/MoeForge/moejs v0.1.1
 	github.com/alicebob/miniredis/v2 v2.41.0
