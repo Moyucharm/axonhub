@@ -836,10 +836,16 @@ func (s *LoadBalancedSelector) selectCandidates(ctx context.Context, req *llm.Re
 		}
 	}
 
+	preferredPinID := preferredFingerprintChannelID(ctx)
+	quotaStickyID := stickyID
+	if quotaStickyID == 0 && preferredPinID != 0 {
+		quotaStickyID = preferredPinID
+	}
+
 	var quotaFallback []*ChannelModelsCandidate
 	if s.quotaGate != nil {
 		var lastResort []*ChannelModelsCandidate
-		candidates, lastResort = s.quotaGate.Filter(ctx, candidates, req, stickyID)
+		candidates, lastResort = s.quotaGate.Filter(ctx, candidates, req, quotaStickyID)
 		quotaFallback = quotaFallbackCandidates(lastResort, quotaFallbackLimit(retryPolicy))
 	}
 
@@ -850,6 +856,9 @@ func (s *LoadBalancedSelector) selectCandidates(ctx context.Context, req *llm.Re
 	// Prefer the parent only after quota admission, before load balancing trims
 	// the candidate list to fit the retry budget.
 	pinned, remaining := extractStickyCandidate(candidates, guardianReviewParentChannelID(ctx))
+	if pinned == nil && preferredPinID != 0 {
+		pinned, remaining = s.pinStickyCandidate(candidates, preferredPinID, waStrategy != nil)
+	}
 	if pinned == nil && continuationPinID != 0 {
 		pinned, remaining = s.pinStickyCandidate(candidates, continuationPinID, true)
 	}
@@ -1247,7 +1256,9 @@ func (s *LoadBalancedSelector) sortWeightAdaptiveCandidates(
 	if len(priorities) == 1 {
 		result = loadBalancer.SortWithoutTracking(ctx, priorityGroups[priorities[0]], req.Model, useStream, requiredCount)
 	} else {
-		scored := loadBalancer.scoreWeightAdaptiveCandidates(ctx, wa, candidates, req.Model, useStream)
+		startTime := time.Now()
+		collectDebug := loadBalancer.debug || IsDebugEnabled(ctx)
+		scored := loadBalancer.scoreWeightAdaptiveCandidates(ctx, wa, candidates, req.Model, useStream, collectDebug)
 		healthyLayer := make([]weightAdaptiveScoredCandidate, 0, len(scored))
 		coolingLayer := make([]weightAdaptiveScoredCandidate, 0)
 		hardUnavailableLayer := make([]weightAdaptiveScoredCandidate, 0)
@@ -1267,40 +1278,18 @@ func (s *LoadBalancedSelector) sortWeightAdaptiveCandidates(
 		}
 
 		compareByCompositeScore := func(a, b weightAdaptiveScoredCandidate) int {
-			if a.totalScore > b.totalScore {
-				return -1
+			var chA, chB *biz.Channel
+			if a.candidate != nil {
+				chA = a.candidate.Channel
 			}
-			if a.totalScore < b.totalScore {
-				return 1
+			if b.candidate != nil {
+				chB = b.candidate.Channel
 			}
-			if loadBalancer.weightTieBreaker && a.candidate != nil && b.candidate != nil &&
-				a.candidate.Channel != nil && b.candidate.Channel != nil {
-				if a.candidate.Channel.OrderingWeight > b.candidate.Channel.OrderingWeight {
-					return -1
-				}
-				if a.candidate.Channel.OrderingWeight < b.candidate.Channel.OrderingWeight {
-					return 1
-				}
-			}
-
-			return 0
+			return compareScoreAndWeight(a.totalScore, b.totalScore, chA, chB, loadBalancer.weightTieBreaker)
 		}
 
 		compareTieBreak := func(a, b weightAdaptiveScoredCandidate) int {
-			if a.tieBreak < b.tieBreak {
-				return -1
-			}
-			if a.tieBreak > b.tieBreak {
-				return 1
-			}
-			if a.originalIndex < b.originalIndex {
-				return -1
-			}
-			if a.originalIndex > b.originalIndex {
-				return 1
-			}
-
-			return 0
+			return compareRandomOrIndexTieBreak(a.tieBreak, b.tieBreak, a.originalIndex, b.originalIndex, true, false)
 		}
 
 		comparePriorityFirst := func(a, b weightAdaptiveScoredCandidate) int {
@@ -1339,19 +1328,41 @@ func (s *LoadBalancedSelector) sortWeightAdaptiveCandidates(
 			return compareTieBreak(a, b)
 		})
 
-		result = make([]*ChannelModelsCandidate, 0, min(requiredCount, len(scored)))
+		targetCount := min(requiredCount, len(scored))
+		result = make([]*ChannelModelsCandidate, 0, targetCount)
+		var decisions []ChannelDecision
+		if collectDebug {
+			decisions = make([]ChannelDecision, 0, targetCount)
+		}
 		appendLayer := func(items []weightAdaptiveScoredCandidate) {
 			for _, item := range items {
 				if len(result) >= requiredCount {
 					return
 				}
 				result = append(result, item.candidate)
+				if collectDebug {
+					var ch *biz.Channel
+					if item.candidate != nil {
+						ch = item.candidate.Channel
+					}
+					decisions = append(decisions, ChannelDecision{
+						Channel:        ch,
+						OriginalIndex:  item.originalIndex,
+						TotalScore:     item.totalScore,
+						StrategyScores: item.strategyScores,
+						FinalRank:      len(decisions) + 1,
+					})
+				}
 			}
 		}
 
 		appendLayer(healthyLayer)
 		appendLayer(coolingLayer)
 		appendLayer(hardUnavailableLayer)
+
+		if collectDebug && len(decisions) > 0 {
+			loadBalancer.logDecision(ctx, candidates, req.Model, decisions, len(result), time.Since(startTime))
+		}
 	}
 
 	if trackSelection && loadBalancer != nil && len(result) > 0 {

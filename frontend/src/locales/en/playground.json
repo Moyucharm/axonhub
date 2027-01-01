@@ -48,6 +48,7 @@
   "playground.fingerprint.result.calibrated": "Calibrated ({{count}}/3)",
   "playground.fingerprint.result.partial": "Partial ({{count}}/3)",
   "playground.fingerprint.result.candidates": "Candidate Ranking",
+  "playground.fingerprint.result.mixedChannelsWarning": "Valid samples came from multiple upstream channels due to failover; mixed outputs may dilute fingerprint accuracy. Consider testing a specific channel.",
   "playground.fingerprint.result.distributionWarning": "Abnormal number distribution (min ≥ 200); results may be unreliable, please run again.",
   "playground.fingerprint.result.disclaimer": "Closed-set comparison against lm.ikale.io (Dubias) reference bank; for reference only.",
   "playground.fingerprint.errors.streamInterrupted": "Detection stream interrupted unexpectedly."

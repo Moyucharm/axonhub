@@ -633,3 +633,94 @@ func TestModelProbe_PrefixedRedirectTerminalAndHiddenCardIsolation(t *testing.T)
 	// Only direct (10) + gpt-4o-2024 (3) = 13; legacy-4o (5 -> hidden openai/gpt-4o) MUST NOT leak in.
 	assert.Equal(t, 13, total)
 }
+
+func TestModelProbe_WindowRecomputeClearsTransferredAutoAliasAndAggregatesCrossWindowTokens(t *testing.T) {
+	client, sysSvc, probeSvc := newTestModelProbeFixture(t)
+	ctx := authz.WithTestBypass(ent.NewContext(t.Context(), client))
+
+	require.NoError(t, sysSvc.SetPublicStatusAutoConfig(ctx, PublicStatusAutoConfig{
+		Enabled:     true,
+		MaxModels:   10,
+		MinRequests: 1,
+	}))
+
+	card, err := client.Model.Create().
+		SetDeveloper("openai").
+		SetModelID("gpt-5").
+		SetType(model.TypeChat).
+		SetName("GPT-5").
+		SetIcon("OpenAI").
+		SetGroup("openai").
+		SetStatus(model.StatusEnabled).
+		SetModelCard(&objects.ModelCard{}).
+		SetSettings(&objects.ModelSettings{PublicAvailabilityEnabled: lo.ToPtr(true)}).
+		Save(ctx)
+	require.NoError(t, err)
+
+	endTime := time.Now().UTC().Truncate(5 * time.Minute)
+	startTime := endTime.Add(-5 * time.Minute)
+	reqAt := startTime.Add(2 * time.Minute)
+
+	// Step 1: A request arrives under "gpt-5-fast-alias" BEFORE it is bound to the card.
+	// Its usage_log is written AFTER endTime (simulating a slow stream finishing in the next window).
+	reqRow, err := client.Request.Create().
+		SetModelID("gpt-5-fast-alias").
+		SetSource(request.SourceAPI).
+		SetRequestBody(objects.JSONRawMessage(`{}`)).
+		SetStatus(request.StatusCompleted).
+		SetStream(true).
+		SetMetricsFirstTokenLatencyMs(200).
+		SetMetricsLatencyMs(2200).
+		SetCreatedAt(reqAt).
+		SetUpdatedAt(endTime.Add(15 * time.Second)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	_, err = client.UsageLog.Create().
+		SetRequestID(reqRow.ID).
+		SetModelID("gpt-5-fast-alias").
+		SetCompletionTokens(100).
+		SetTotalTokens(150).
+		SetCreatedAt(endTime.Add(15 * time.Second)).
+		SetUpdatedAt(endTime.Add(15 * time.Second)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// First collection stores auto:gpt-5-fast-alias at endTime.
+	require.NoError(t, probeSvc.collectWindow(ctx, startTime, endTime))
+	storedBefore, err := client.ModelProbe.Query().Where(modelprobe.TimestampEQ(endTime.Unix())).All(ctx)
+	require.NoError(t, err)
+	require.Len(t, storedBefore, 1)
+	assert.Equal(t, "auto:gpt-5-fast-alias", storedBefore[0].ProbeKey)
+
+	// Step 2: Admin attaches "gpt-5-fast-alias" to card BEFORE the next tick recomputes prevWindow [startTime, endTime).
+	_, err = client.Model.UpdateOneID(card.ID).
+		SetSettings(&objects.ModelSettings{
+			PublicAvailabilityEnabled: lo.ToPtr(true),
+			Aliases:                   []string{"gpt-5-fast-alias"},
+		}).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// Recomputing the same window must transfer ownership to card:<id> AND purge stale auto:gpt-5-fast-alias
+	// at this timestamp so GetPublicModelStatus never double-counts the request.
+	require.NoError(t, probeSvc.collectWindow(ctx, startTime, endTime))
+
+	storedAfter, err := client.ModelProbe.Query().Where(modelprobe.TimestampEQ(endTime.Unix())).All(ctx)
+	require.NoError(t, err)
+	require.Len(t, storedAfter, 1)
+	assert.Equal(t, modelCardProbeKey(card.ID), storedAfter[0].ProbeKey)
+	require.NotNil(t, storedAfter[0].AvgTokensPerSecond)
+	assert.InDelta(t, 50.0, *storedAfter[0].AvgTokensPerSecond, 0.01)
+
+	resp, err := probeSvc.GetPublicModelStatus(t.Context(), PublicStatusRange1Hour)
+	require.NoError(t, err)
+	require.Len(t, resp.Models, 1)
+	assert.Equal(t, "gpt-5", resp.Models[0].ModelID)
+	total := 0
+	for _, pt := range resp.Models[0].Points {
+		total += pt.TotalRequestCount
+	}
+	assert.Equal(t, 1, total)
+}
+

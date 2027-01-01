@@ -48,6 +48,7 @@
   "playground.fingerprint.result.calibrated": "校准评分（{{count}}/3）",
   "playground.fingerprint.result.partial": "部分有效（{{count}}/3）",
   "playground.fingerprint.result.candidates": "候选置信度排名",
+  "playground.fingerprint.result.mixedChannelsWarning": "本轮有效样本因故障回退跨多个上游渠道返回，混合分布可能影响指纹准确性，建议指定单渠道重测。",
   "playground.fingerprint.result.distributionWarning": "检测到样本数字分布异常（最小值 ≥ 200），结果可能不可靠，建议重测。",
   "playground.fingerprint.result.disclaimer": "基于 lm.ikale.io（Dubias）封闭参考库比对，结果仅供参考。",
   "playground.fingerprint.errors.streamInterrupted": "检测流意外中断，请重试。"

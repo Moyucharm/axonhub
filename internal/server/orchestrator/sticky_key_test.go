@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,6 +182,27 @@ func TestDeriveRequestStickyKey(t *testing.T) {
 			{Role: "system", Content: llm.MessageContent{Content: lo.ToPtr("Only system")}},
 		},
 	}))
+
+	// Long system prompts (>4KB) with dynamic trailing environment blocks must keep
+	// the same sticky key across turns when the static leading prefix and first user turn match.
+	staticSystemPrefix := strings.Repeat("You are an agentic coding assistant. Follow strict rules.\n", 100) // > 5KB
+	longTurn1 := &llm.Request{
+		Model: "deepseek-v4.1-flash",
+		Messages: []llm.Message{
+			{Role: "system", Content: llm.MessageContent{Content: lo.ToPtr(staticSystemPrefix + "\n<env>open_files: a.go</env>")}},
+			{Role: "user", Content: llm.MessageContent{Content: lo.ToPtr("Refactor the scheduler")}},
+		},
+	}
+	longTurn2 := &llm.Request{
+		Model: "deepseek-v4.1-flash",
+		Messages: []llm.Message{
+			{Role: "system", Content: llm.MessageContent{Content: lo.ToPtr(staticSystemPrefix + "\n<env>open_files: a.go, b.go, c.go; time: 12:05:09</env>")}},
+			{Role: "user", Content: llm.MessageContent{Content: lo.ToPtr("Refactor the scheduler")}},
+			{Role: "assistant", Content: llm.MessageContent{Content: lo.ToPtr("Inspecting scheduler.")}},
+			{Role: "user", Content: llm.MessageContent{Content: lo.ToPtr("Proceed")}},
+		},
+	}
+	require.Equal(t, deriveRequestStickyKey(baseCtx, longTurn1), deriveRequestStickyKey(baseCtx, longTurn2))
 
 	// Responses continuations with previous_response_id skip message-delta anchor hashing
 	// when no explicit prompt_cache_key is present, but still honor explicit prompt_cache_key.
@@ -648,7 +670,7 @@ func TestLoadBalancedSelector_FallbackStickyPreservedUnderQuotaBackpressure(t *t
 
 func TestLoadBalancedSelector_ResponsesContinuationOriginPinned(t *testing.T) {
 	ctx, _, reqService := newStickyOrchestratorTestRequestService(t)
-	now := time.Date(2026, 12, 26, 13, 10, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	lb := buildWeightAdaptiveTestLB(newWeightAdaptiveTestTracker(&now), nil)
 
 	candidates := []*ChannelModelsCandidate{

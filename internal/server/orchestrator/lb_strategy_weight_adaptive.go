@@ -112,6 +112,18 @@ func (s *WeightAdaptiveCooldownStrategy) scoreModelWithDebug(
 	startTime := time.Now()
 	score, state := s.scoreModel(channel, modelID)
 
+	return s.buildDebugScore(ctx, channel, modelID, score, state, startTime)
+}
+
+func (s *WeightAdaptiveCooldownStrategy) buildDebugScore(
+	ctx context.Context,
+	channel *biz.Channel,
+	modelID string,
+	score float64,
+	state WeightAdaptiveCooldownState,
+	startTime time.Time,
+) (float64, StrategyScore) {
+
 	tier := "healthy"
 	if state.Cooling {
 		switch {
@@ -345,4 +357,22 @@ func (s *WeightAdaptiveCooldownStrategy) scoreCandidateWithState(
 	modelID := weightAdaptiveCandidatePrimaryModelID(candidate, requestedModelFromContext(ctx))
 
 	return s.scoreModel(candidate.Channel, modelID)
+}
+
+func (s *WeightAdaptiveCooldownStrategy) scoreCandidateWithStateAndDebug(
+	ctx context.Context,
+	candidate *ChannelModelsCandidate,
+) (float64, WeightAdaptiveCooldownState, StrategyScore) {
+	modelID := requestedModelFromContext(ctx)
+	var channel *biz.Channel
+	if candidate != nil {
+		channel = candidate.Channel
+		modelID = weightAdaptiveCandidatePrimaryModelID(candidate, modelID)
+	}
+
+	startTime := time.Now()
+	score, state := s.scoreModel(channel, modelID)
+	_, strategyScore := s.buildDebugScore(ctx, channel, modelID, score, state, startTime)
+
+	return score, state, strategyScore
 }

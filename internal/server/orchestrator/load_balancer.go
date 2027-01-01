@@ -249,6 +249,56 @@ type weightAdaptiveScoredCandidate struct {
 	priority        int
 	originalIndex   int
 	tieBreak        uint64
+	strategyScores  []StrategyScore
+}
+
+func compareScoreAndWeight(
+	scoreA, scoreB float64,
+	chA, chB *biz.Channel,
+	weightTieBreaker bool,
+) int {
+	if scoreA > scoreB {
+		return -1
+	}
+	if scoreA < scoreB {
+		return 1
+	}
+	if weightTieBreaker && chA != nil && chB != nil {
+		if chA.OrderingWeight > chB.OrderingWeight {
+			return -1
+		}
+		if chA.OrderingWeight < chB.OrderingWeight {
+			return 1
+		}
+	}
+
+	return 0
+}
+
+func compareRandomOrIndexTieBreak(tieBreakA, tieBreakB uint64, indexA, indexB int, randomTieBreak, indexTieBreak bool) int {
+	if randomTieBreak {
+		if tieBreakA < tieBreakB {
+			return -1
+		}
+		if tieBreakA > tieBreakB {
+			return 1
+		}
+		if indexA < indexB {
+			return -1
+		}
+		if indexA > indexB {
+			return 1
+		}
+	} else if indexTieBreak {
+		if indexA < indexB {
+			return -1
+		}
+		if indexA > indexB {
+			return 1
+		}
+	}
+
+	return 0
 }
 
 // scoreWeightAdaptiveCandidates reorders each candidate's internal Models once
@@ -260,6 +310,7 @@ func (lb *LoadBalancer) scoreWeightAdaptiveCandidates(
 	candidates []*ChannelModelsCandidate,
 	model string,
 	stream bool,
+	collectDebug bool,
 ) []weightAdaptiveScoredCandidate {
 	if len(candidates) == 0 {
 		return nil
@@ -271,15 +322,36 @@ func (lb *LoadBalancer) scoreWeightAdaptiveCandidates(
 
 	scored := make([]weightAdaptiveScoredCandidate, len(candidates))
 	for i, c := range candidates {
-		metrics, _ := lb.channelMetrics(ctx, c.Channel)
+		metrics, err := lb.channelMetrics(ctx, c.Channel)
+		if collectDebug && err != nil && c.Channel != nil {
+			log.Warn(ctx, "failed to get channel metrics, strategies use neutral scores",
+				log.Int("channel_id", c.Channel.ID),
+				log.String("channel_name", c.Channel.Name),
+				log.Cause(err),
+			)
+		}
 
 		totalScore := 0.0
 		hardUnavailable := false
 		var coolingState WeightAdaptiveCooldownState
+		var strategyScores []StrategyScore
+		if collectDebug {
+			strategyScores = make([]StrategyScore, 0, len(lb.strategies))
+		}
 
 		for _, strategy := range lb.strategies {
 			var score float64
-			if strategy == wa {
+			if collectDebug {
+				scoreStart := time.Now()
+				var strategyScore StrategyScore
+				if strategy == wa {
+					score, coolingState, strategyScore = wa.scoreCandidateWithStateAndDebug(ctx, c)
+				} else {
+					score, strategyScore = scoreStrategyCandidateWithDebug(ctx, strategy, c, metrics)
+				}
+				strategyScore.Duration = time.Since(scoreStart)
+				strategyScores = append(strategyScores, strategyScore)
+			} else if strategy == wa {
 				score, coolingState = wa.scoreCandidateWithState(ctx, c)
 			} else {
 				score = scoreStrategyCandidate(ctx, strategy, c, metrics)
@@ -298,6 +370,7 @@ func (lb *LoadBalancer) scoreWeightAdaptiveCandidates(
 			priority:        c.Priority,
 			originalIndex:   i,
 			tieBreak:        rand.Uint64(),
+			strategyScores:  strategyScores,
 		}
 	}
 
@@ -387,40 +460,18 @@ func (lb *LoadBalancer) sortProduction(
 	// For weight-adaptive, break remaining equal-weight ties randomly so initial routing
 	// and equal-weight retries distribute across peers without a fixed channel-ID order.
 	partial.SortFunc(scored, sortK, func(a, b candidateScore) int {
-		if a.score > b.score {
-			return -1
-		} else if a.score < b.score {
-			return 1
+		var chA, chB *biz.Channel
+		if a.candidate != nil {
+			chA = a.candidate.Channel
+		}
+		if b.candidate != nil {
+			chB = b.candidate.Channel
+		}
+		if cmp := compareScoreAndWeight(a.score, b.score, chA, chB, lb.weightTieBreaker); cmp != 0 {
+			return cmp
 		}
 
-		if lb.weightTieBreaker && a.candidate != nil && b.candidate != nil && a.candidate.Channel != nil && b.candidate.Channel != nil {
-			if a.candidate.Channel.OrderingWeight > b.candidate.Channel.OrderingWeight {
-				return -1
-			} else if a.candidate.Channel.OrderingWeight < b.candidate.Channel.OrderingWeight {
-				return 1
-			}
-		}
-
-		if isWeightAdaptive {
-			if a.tieBreak < b.tieBreak {
-				return -1
-			} else if a.tieBreak > b.tieBreak {
-				return 1
-			}
-			if a.index < b.index {
-				return -1
-			} else if a.index > b.index {
-				return 1
-			}
-		} else if !lb.weightTieBreaker {
-			if a.index < b.index {
-				return -1
-			} else if a.index > b.index {
-				return 1
-			}
-		}
-
-		return 0
+		return compareRandomOrIndexTieBreak(a.tieBreak, b.tieBreak, a.index, b.index, isWeightAdaptive, !lb.weightTieBreaker)
 	})
 
 	selected := scored[:sortK]
@@ -537,40 +588,11 @@ func (lb *LoadBalancer) sortWithDebug(
 	}
 
 	partial.SortFunc(decisions, sortK, func(a, b ChannelDecision) int {
-		if a.TotalScore > b.TotalScore {
-			return -1
-		} else if a.TotalScore < b.TotalScore {
-			return 1
+		if cmp := compareScoreAndWeight(a.TotalScore, b.TotalScore, a.Channel, b.Channel, lb.weightTieBreaker); cmp != 0 {
+			return cmp
 		}
 
-		if lb.weightTieBreaker && a.Channel != nil && b.Channel != nil {
-			if a.Channel.OrderingWeight > b.Channel.OrderingWeight {
-				return -1
-			} else if a.Channel.OrderingWeight < b.Channel.OrderingWeight {
-				return 1
-			}
-		}
-
-		if isWeightAdaptive {
-			if a.tieBreak < b.tieBreak {
-				return -1
-			} else if a.tieBreak > b.tieBreak {
-				return 1
-			}
-			if a.OriginalIndex < b.OriginalIndex {
-				return -1
-			} else if a.OriginalIndex > b.OriginalIndex {
-				return 1
-			}
-		} else if !lb.weightTieBreaker {
-			if a.OriginalIndex < b.OriginalIndex {
-				return -1
-			} else if a.OriginalIndex > b.OriginalIndex {
-				return 1
-			}
-		}
-
-		return 0
+		return compareRandomOrIndexTieBreak(a.tieBreak, b.tieBreak, a.OriginalIndex, b.OriginalIndex, isWeightAdaptive, !lb.weightTieBreaker)
 	})
 
 	selected := decisions[:sortK]

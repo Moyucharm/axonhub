@@ -39,6 +39,8 @@ const (
 	defaultWeightAdaptiveBaseCooldown    = 1 * time.Minute
 	defaultWeightAdaptiveMaxCooldown     = 15 * time.Minute
 	defaultWeightAdaptiveFailureStatsTTL = 30 * time.Minute
+	defaultWeightAdaptivePruneThreshold  = 256
+	defaultWeightAdaptivePruneInterval   = 5 * time.Minute
 )
 
 // errSkipCandidateByWeightAdaptiveProbe is returned before dispatch when another
@@ -100,6 +102,7 @@ type weightAdaptiveCooldownEntry struct {
 	mu                sync.Mutex
 	failureCount      int
 	lastFailureAt     time.Time
+	lastTouchedAt     time.Time
 	cooldownUntil     time.Time
 	probingInProgress int32
 }
@@ -109,6 +112,9 @@ type weightAdaptiveCooldownEntry struct {
 type WeightAdaptiveCooldownTracker struct {
 	mu              sync.RWMutex
 	entries         map[biz.ChannelModelKey]*weightAdaptiveCooldownEntry
+	lastPrunedAt    time.Time
+	pruneThreshold  int
+	pruneInterval   time.Duration
 	baseCooldown    time.Duration
 	maxCooldown     time.Duration
 	failureStatsTTL time.Duration
@@ -120,6 +126,8 @@ type WeightAdaptiveCooldownTracker struct {
 func NewWeightAdaptiveCooldownTracker() *WeightAdaptiveCooldownTracker {
 	return &WeightAdaptiveCooldownTracker{
 		entries:         make(map[biz.ChannelModelKey]*weightAdaptiveCooldownEntry),
+		pruneThreshold:  defaultWeightAdaptivePruneThreshold,
+		pruneInterval:   defaultWeightAdaptivePruneInterval,
 		baseCooldown:    defaultWeightAdaptiveBaseCooldown,
 		maxCooldown:     defaultWeightAdaptiveMaxCooldown,
 		failureStatsTTL: defaultWeightAdaptiveFailureStatsTTL,
@@ -145,24 +153,75 @@ func (t *WeightAdaptiveCooldownTracker) getEntry(channelID int, modelID string) 
 	return entry
 }
 
-func (t *WeightAdaptiveCooldownTracker) getOrCreateEntry(channelID int, modelID string) *weightAdaptiveCooldownEntry {
+func (t *WeightAdaptiveCooldownTracker) effectivePruneThreshold() int {
+	if t.pruneThreshold > 0 {
+		return t.pruneThreshold
+	}
+
+	return defaultWeightAdaptivePruneThreshold
+}
+
+func (t *WeightAdaptiveCooldownTracker) effectivePruneInterval() time.Duration {
+	if t.pruneInterval > 0 {
+		return t.pruneInterval
+	}
+
+	return defaultWeightAdaptivePruneInterval
+}
+
+func (t *WeightAdaptiveCooldownTracker) maybePruneExpiredLocked(now time.Time, keepKey biz.ChannelModelKey) {
+	if len(t.entries) < t.effectivePruneThreshold() {
+		return
+	}
+	if !t.lastPrunedAt.IsZero() && now.Sub(t.lastPrunedAt) < t.effectivePruneInterval() {
+		return
+	}
+	t.lastPrunedAt = now
+
+	for k, e := range t.entries {
+		if k == keepKey || e == nil {
+			continue
+		}
+		if !e.mu.TryLock() {
+			continue
+		}
+		idleAnchor := e.lastTouchedAt
+		if e.lastFailureAt.After(idleAnchor) {
+			idleAnchor = e.lastFailureAt
+		}
+		expired := atomic.LoadInt32(&e.probingInProgress) == 0 &&
+			!now.Before(e.cooldownUntil) &&
+			!idleAnchor.IsZero() &&
+			now.Sub(idleAnchor) > t.failureStatsTTL
+		e.mu.Unlock()
+		if expired {
+			delete(t.entries, k)
+		}
+	}
+}
+
+func (t *WeightAdaptiveCooldownTracker) getOrCreateEntry(channelID int, modelID string, now time.Time) *weightAdaptiveCooldownEntry {
 	key := biz.ChannelModelKey{ChannelID: channelID, ModelID: modelID}
 
 	t.mu.RLock()
-	if entry, ok := t.entries[key]; ok {
-		t.mu.RUnlock()
-		return entry
-	}
+	existing, ok := t.entries[key]
+	needPrune := len(t.entries) >= t.effectivePruneThreshold() &&
+		(t.lastPrunedAt.IsZero() || now.Sub(t.lastPrunedAt) >= t.effectivePruneInterval())
 	t.mu.RUnlock()
+	if ok && !needPrune {
+		return existing
+	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if entry, ok := t.entries[key]; ok {
+	t.maybePruneExpiredLocked(now, key)
+
+	if entry, found := t.entries[key]; found {
 		return entry
 	}
 
-	entry := &weightAdaptiveCooldownEntry{}
+	entry := &weightAdaptiveCooldownEntry{lastTouchedAt: now}
 	t.entries[key] = entry
 
 	return entry
@@ -286,10 +345,12 @@ func (t *WeightAdaptiveCooldownTracker) RecordSuccess(ctx context.Context, chann
 		return
 	}
 
+	now := t.currentTime()
 	entry.mu.Lock()
 	prevFailures := entry.failureCount
 	entry.failureCount = 0
 	entry.lastFailureAt = time.Time{}
+	entry.lastTouchedAt = now
 	entry.cooldownUntil = time.Time{}
 	atomic.StoreInt32(&entry.probingInProgress, 0)
 	entry.mu.Unlock()
@@ -320,8 +381,8 @@ func (t *WeightAdaptiveCooldownTracker) RecordFailure(
 		return
 	}
 
-	entry := t.getOrCreateEntry(channelID, modelID)
 	now := t.currentTime()
+	entry := t.getOrCreateEntry(channelID, modelID, now)
 
 	entry.mu.Lock()
 	if wasProbe {
@@ -354,6 +415,7 @@ func (t *WeightAdaptiveCooldownTracker) RecordFailure(
 	}
 
 	entry.lastFailureAt = now
+	entry.lastTouchedAt = now
 	cooldownCount := entry.failureCount
 	cooldownUntil := entry.cooldownUntil
 	entry.mu.Unlock()

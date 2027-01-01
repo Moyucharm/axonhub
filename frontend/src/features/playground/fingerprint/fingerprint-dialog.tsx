@@ -200,6 +200,11 @@ export function FingerprintDialog({
                     )}
                   </div>
                   <Progress value={pct} className='h-1.5' />
+                  {modelSource === 'model' && s.channel_name && (
+                    <div className='text-muted-foreground truncate text-[11px]' title={s.channel_name}>
+                      {t('playground.settings.channel')}: {s.channel_name}
+                    </div>
+                  )}
                   {s.error && (
                     <p className='text-destructive line-clamp-2 text-[11px]' title={s.error}>
                       {s.error}
@@ -215,6 +220,13 @@ export function FingerprintDialog({
           <div className='border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-xl border px-3 py-2 text-xs'>
             <XCircle className='mt-0.5 size-4 shrink-0' />
             <span>{error || result?.error}</span>
+          </div>
+        )}
+
+        {result?.mixed_channels_warning && (
+          <div className='flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300'>
+            <AlertTriangle className='mt-0.5 size-4 shrink-0' />
+            <span>{t('playground.fingerprint.result.mixedChannelsWarning')}</span>
           </div>
         )}
 

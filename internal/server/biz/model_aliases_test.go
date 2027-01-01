@@ -802,3 +802,111 @@ func TestModelAliases_BlankModelIDRejectedAndStalePrimaryCacheReloads(t *testing
 	require.Equal(t, card.ID, resolved.ID)
 	require.Equal(t, []string{"gpt-5-fresh-alias"}, resolved.Settings.Aliases)
 }
+
+func TestListEnabledModels_SnapshotCacheInvalidationAndIsolation(t *testing.T) {
+	client := enttest.NewEntClient(t, "sqlite3", "file:ent?mode=memory&_fk=0")
+	defer client.Close()
+
+	sysSvc := NewSystemService(SystemServiceParams{
+		Ent:         client,
+		CacheConfig: xcache.Config{Mode: xcache.ModeMemory},
+	})
+	modelCache := NewModelCacheService(ModelCacheServiceParams{
+		Ent:         client,
+		CacheConfig: xcache.Config{Mode: xcache.ModeMemory},
+	})
+	defer modelCache.Stop()
+
+	chSvc := NewChannelServiceForTest(client)
+	modelSvc := NewModelService(ModelServiceParams{
+		Ent:            client,
+		ModelCache:     modelCache,
+		ChannelService: chSvc,
+		SystemService:  sysSvc,
+	})
+
+	ctx := authz.WithTestBypass(ent.NewContext(context.Background(), client))
+
+	chEntity, err := client.Channel.Create().
+		SetType(channel.TypeOpenai).
+		SetName("primary").
+		SetBaseURL("https://api.openai.com/v1").
+		SetCredentials(objects.ChannelCredentials{APIKey: "k"}).
+		SetSupportedModels([]string{"gpt-5-list", "raw-channel-model"}).
+		SetDefaultTestModel("gpt-5-list").
+		SetStatus(channel.StatusEnabled).
+		Save(ctx)
+	require.NoError(t, err)
+	builtCh, err := chSvc.buildChannelWithTransformer(chEntity)
+	require.NoError(t, err)
+	chSvc.SetEnabledChannelsForTest([]*Channel{builtCh})
+
+	require.NoError(t, sysSvc.SetModelSettings(ctx, SystemModelSettings{
+		QueryAllChannelModels: false,
+	}))
+
+	card, err := modelSvc.CreateModel(ctx, ent.CreateModelInput{
+		Developer: "openai",
+		ModelID:   "gpt-5-list",
+		Type:      lo.ToPtr(model.TypeChat),
+		Name:      "GPT-5 List",
+		Icon:      "OpenAI",
+		Group:     "openai",
+		ModelCard: &objects.ModelCard{},
+		Settings: &objects.ModelSettings{
+			Aliases: []string{"gpt-5-alias-1"},
+		},
+	})
+	require.NoError(t, err)
+	_, err = modelSvc.UpdateModelStatus(ctx, card.ID, model.StatusEnabled)
+	require.NoError(t, err)
+
+	// 1. Initial call populates cache; mutating the returned slice must not corrupt cached entries.
+	first, err := modelSvc.ListEnabledModels(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"gpt-5-list", "gpt-5-alias-1"}, lo.Map(first, func(m ModelFacade, _ int) string { return m.ID }))
+	first[0].ID = "corrupted-by-caller"
+
+	second, err := modelSvc.ListEnabledModels(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"gpt-5-list", "gpt-5-alias-1"}, lo.Map(second, func(m ModelFacade, _ int) string { return m.ID }))
+
+	// 2. Updating model aliases bumps modelCache generation and refreshes list immediately.
+	_, err = modelSvc.UpdateModel(ctx, card.ID, &ent.UpdateModelInput{
+		Settings: &objects.ModelSettings{
+			Associations: card.Settings.Associations,
+			Aliases:      []string{"gpt-5-alias-1", "gpt-5-alias-2"},
+		},
+	})
+	require.NoError(t, err)
+
+	afterModelUpdate, err := modelSvc.ListEnabledModels(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"gpt-5-list", "gpt-5-alias-1", "gpt-5-alias-2"}, lo.Map(afterModelUpdate, func(m ModelFacade, _ int) string { return m.ID }))
+
+	// 3. Updating system settings (QueryAllChannelModels=true) alters settings signature and refreshes immediately.
+	require.NoError(t, sysSvc.SetModelSettings(ctx, SystemModelSettings{
+		QueryAllChannelModels: true,
+	}))
+	afterSettingsUpdate, err := modelSvc.ListEnabledModels(ctx)
+	require.NoError(t, err)
+	require.Contains(t, lo.Map(afterSettingsUpdate, func(m ModelFacade, _ int) string { return m.ID }), "raw-channel-model")
+
+	// 4. API key model whitelist filters cleanly over the shared snapshot.
+	restrictedKey := &ent.APIKey{
+		ID: 77,
+		Profiles: &objects.APIKeyProfiles{
+			ActiveProfile: "default",
+			Profiles: []objects.APIKeyProfile{{
+				Name:     "default",
+				ModelIDs: []string{"gpt-5-alias-2"},
+			}},
+		},
+	}
+	restricted, err := modelSvc.ListEnabledModels(contexts.WithAPIKey(ctx, restrictedKey))
+	require.NoError(t, err)
+	require.Len(t, restricted, 1)
+	require.Equal(t, "gpt-5-alias-2", restricted[0].ID)
+	require.Equal(t, "configured", restricted[0].OwnedBy)
+}
+

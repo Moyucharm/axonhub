@@ -7,6 +7,7 @@
 //   .agents/rules/go-general.md
 // 注意事项:
 //   采样请求固定不带 system、temperature 与 max_tokens；并发样本用 contexts.ForkRequest 隔离，关闭流前需等待 FinalizationWaiter。
+//   模型网关模式下单轮 3 次采样通过上下文首选渠道锚定到同一上游目标（故障时保留跨渠道回退并在混采时标记告警），避免多渠道混合分布导致指纹失真。
 
 package orchestrator
 
@@ -16,17 +17,19 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
+	"github.com/samber/lo"
 	"github.com/tidwall/gjson"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/looplj/axonhub/internal/authz"
 	"github.com/looplj/axonhub/internal/contexts"
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/objects"
@@ -43,10 +46,27 @@ const (
 	fingerprintEmitInterval   = 150 * time.Millisecond
 )
 
-var (
-	fingerprintTrailingDigits = regexp.MustCompile(`[0-9]+$`)
-	fingerprintNormalFinishes = map[string]bool{"": true, "stop": true, "end_turn": true, "completed": true}
-)
+var fingerprintNormalFinishes = map[string]bool{"": true, "stop": true, "end_turn": true, "completed": true}
+
+type preferredFingerprintChannelKey struct{}
+
+func withPreferredFingerprintChannelID(ctx context.Context, channelID int) context.Context {
+	if channelID <= 0 {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, preferredFingerprintChannelKey{}, channelID)
+}
+
+func preferredFingerprintChannelID(ctx context.Context) int {
+	if ctx == nil {
+		return 0
+	}
+	id, _ := ctx.Value(preferredFingerprintChannelKey{}).(int)
+	return id
+}
 
 type FingerprintRequest struct {
 	Model     string
@@ -60,6 +80,8 @@ type FingerprintSample struct {
 	Count         int    `json:"count"`
 	ExpectedCount int    `json:"expected_count"`
 	ResponseModel string `json:"response_model,omitempty"`
+	ChannelID     int    `json:"channel_id,omitempty"`
+	ChannelName   string `json:"channel_name,omitempty"`
 	Error         string `json:"error,omitempty"`
 	text          string
 	numbers       []int
@@ -68,12 +90,13 @@ type FingerprintSample struct {
 }
 
 type FingerprintResult struct {
-	BuiltAt             string              `json:"built_at"`
-	EffectiveParallel   int                 `json:"effective_parallel"`
-	Samples             []FingerprintSample `json:"samples"`
-	Analysis            *lmfpd.Analysis     `json:"analysis"`
-	DistributionWarning bool                `json:"distribution_warning,omitempty"`
-	Error               string              `json:"error,omitempty"`
+	BuiltAt              string              `json:"built_at"`
+	EffectiveParallel    int                 `json:"effective_parallel"`
+	Samples              []FingerprintSample `json:"samples"`
+	Analysis             *lmfpd.Analysis     `json:"analysis"`
+	DistributionWarning  bool                `json:"distribution_warning,omitempty"`
+	MixedChannelsWarning bool                `json:"mixed_channels_warning,omitempty"`
+	Error                string              `json:"error,omitempty"`
 }
 
 // FingerprintDetector is the minimal scoring interface satisfied by *lmfpd.Detector.
@@ -179,6 +202,14 @@ func (o *FingerprintOrchestrator) Detect(
 				}
 			}
 			processor = processor.WithChannelSelector(NewSpecifiedChannelSelector(o.channelService, *req.ChannelID))
+		} else if primaryCh, singleForbid := o.preselectGatewayChannel(ctx, model); primaryCh != nil {
+			ctx = withPreferredFingerprintChannelID(ctx, primaryCh.ID)
+			if primaryCh.Settings != nil && primaryCh.Settings.RateLimit != nil && primaryCh.Settings.RateLimit.MaxConcurrent != nil && *primaryCh.Settings.RateLimit.MaxConcurrent > 0 {
+				parallel = min(parallel, int(*primaryCh.Settings.RateLimit.MaxConcurrent))
+			}
+			if singleForbid {
+				useStream = false
+			}
 		}
 		runner = processor.Process
 	}
@@ -268,16 +299,23 @@ func (o *FingerprintOrchestrator) Detect(
 
 	outputs := make([]lmfpd.Output, len(samples))
 	valid := 0
+	validChannels := make(map[int]struct{}, len(samples))
 	for i, s := range samples {
 		if s.State == "complete" || s.State == "truncated" {
 			valid++
 			outputs[i] = lmfpd.Output{Text: s.text, ExpectedCount: s.ExpectedCount}
+			if s.ChannelID > 0 {
+				validChannels[s.ChannelID] = struct{}{}
+			}
 			if len(s.numbers) > 0 && slices.Min(s.numbers) >= 200 {
 				res.DistributionWarning = true
 			}
 		} else {
 			outputs[i] = lmfpd.Output{ExpectedCount: s.ExpectedCount}
 		}
+	}
+	if len(validChannels) > 1 {
+		res.MixedChannelsWarning = true
 	}
 	if valid == 0 {
 		res.Error = "No valid samples. This round cannot be scored."
@@ -294,6 +332,73 @@ func (o *FingerprintOrchestrator) Detect(
 		res.Error = analysis.Evidence.Reason
 	}
 	return res, nil
+}
+
+// preselectGatewayChannel resolves one initial gateway channel for the detection
+// round so all 3 challenges target a consistent upstream distribution while
+// keeping remaining candidates available for failover if the primary fails.
+func (o *FingerprintOrchestrator) preselectGatewayChannel(ctx context.Context, model string) (primary *biz.Channel, singleForbid bool) {
+	if o.chat == nil || o.chat.channelSelector == nil {
+		return nil, false
+	}
+
+	probeCtx := authz.WithSystemBypass(
+		contexts.WithStickyKeySlot(contexts.EnsureContainer(contexts.ForkRequest(ctx))),
+		"fingerprint-preselect",
+	)
+	settings := o.chat.loadRequestSettings(probeCtx)
+	probeCtx = withRequestSettings(probeCtx, settings)
+	apiKey, _ := contexts.GetAPIKey(probeCtx)
+
+	selector := applyAPIKeyProfileSelectors(o.chat.channelSelector, apiKey)
+	selector = WithStreamPolicySelector(selector)
+	selector = WithChannelCooldownFilterSelector(selector)
+
+	loadBalancers := map[string]*LoadBalancer{
+		biz.LoadBalancerStrategyAdaptive:       o.chat.adaptiveLoadBalancer,
+		biz.LoadBalancerStrategyWeightAdaptive: o.chat.weightAdaptiveLoadBalancer,
+		biz.LoadBalancerStrategyFailover:       o.chat.failoverLoadBalancer,
+		biz.LoadBalancerStrategyCircuitBreaker: o.chat.circuitBreakerLoadBalancer,
+		biz.LoadBalancerStrategyRoundRobin:     o.chat.roundRobinLoadBalancer,
+	}
+	routingPolicy := deriveRoutingPolicy(&settings.RetryPolicy, apiKey, nil)
+	gate := NewQuotaRoutingGate(o.chat.quotaProvider, settings.QuotaRouting)
+	lbSelector := WithRoutingPolicyLoadBalancedSelector(
+		selector,
+		loadBalancers,
+		&settings.RetryPolicy,
+		o.chat.RequestService,
+		apiKey,
+		&routingPolicy,
+		gate,
+	)
+	lbSelector.disableFallbackSticky = true
+
+	probeReq := &llm.Request{
+		Model:       model,
+		APIFormat:   llm.APIFormatOpenAIChatCompletion,
+		RequestType: llm.RequestTypeChat,
+		Stream:      lo.ToPtr(true),
+	}
+	candidates, err := lbSelector.Select(probeCtx, probeReq)
+	if err != nil || len(candidates) == 0 || candidates[0] == nil || candidates[0].Channel == nil {
+		return nil, false
+	}
+
+	ch := candidates[0].Channel
+	return ch, len(candidates) == 1 && ch.Policies.Stream == objects.CapabilityPolicyForbid
+}
+
+func (o *FingerprintOrchestrator) attachSampleChannel(ctx context.Context, sample *FingerprintSample, channelID int) {
+	if sample == nil || channelID <= 0 {
+		return
+	}
+	sample.ChannelID = channelID
+	if o.channelService != nil {
+		if ch, err := o.channelService.GetChannel(ctx, channelID); err == nil && ch != nil {
+			sample.ChannelName = ch.Name
+		}
+	}
 }
 
 func (o *FingerprintOrchestrator) runSample(
@@ -329,6 +434,10 @@ func (o *FingerprintOrchestrator) runSample(
 		return sample
 	}
 
+	if resp.Route.ChannelID > 0 {
+		o.attachSampleChannel(ctx, &sample, resp.Route.ChannelID)
+	}
+
 	if resp.ChatCompletionStream != nil {
 		return consumeFingerprintStream(ctx, resp.ChatCompletionStream, sample, emit)
 	}
@@ -361,6 +470,7 @@ func consumeFingerprintStream(
 
 	var raw strings.Builder
 	var lastEmit time.Time
+	parser := newFingerprintStreamNumberScanner(sample.ExpectedCount)
 
 	for stream.Next() {
 		if ctx.Err() != nil {
@@ -415,16 +525,22 @@ func consumeFingerprintStream(
 		}
 
 		raw.WriteString(delta)
-		// Strip trailing digits so a split token (e.g. "1" + "2 ") is not split into two numbers.
-		nums := lmfpd.ParseNumbers(fingerprintTrailingDigits.ReplaceAllString(raw.String(), ""))
-		sample.Count = len(nums)
-		if len(nums) >= sample.ExpectedCount {
-			capped = true
-			sample.numbers = nums[:sample.ExpectedCount]
-			sample.Count = sample.ExpectedCount
-			sample.text = joinInts(sample.numbers)
-			sample.State = "truncated"
-			break
+		// Only advance over committed prefix bytes (excluding trailing digits that may belong
+		// to a split token such as "1" + "2 "), avoiding per-chunk regex copies and O(N^2) reparses.
+		committed := trimTrailingASCIIDigits(raw.String())
+		count := parser.advance(committed)
+		sample.Count = count
+		if count >= sample.ExpectedCount {
+			nums := lmfpd.ParseNumbers(committed)
+			sample.Count = len(nums)
+			if len(nums) >= sample.ExpectedCount {
+				capped = true
+				sample.numbers = nums[:sample.ExpectedCount]
+				sample.Count = sample.ExpectedCount
+				sample.text = joinInts(sample.numbers)
+				sample.State = "truncated"
+				break
+			}
 		}
 		if time.Since(lastEmit) >= fingerprintEmitInterval {
 			lastEmit = time.Now()
@@ -542,6 +658,74 @@ func joinInts(nums []int) string {
 		b.WriteString(strconv.Itoa(n))
 	}
 	return b.String()
+}
+
+func isFingerprintASCIIDigit(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+func trimTrailingASCIIDigits(s string) string {
+	end := len(s)
+	for end > 0 && isFingerprintASCIIDigit(s[end-1]) {
+		end--
+	}
+	return s[:end]
+}
+
+func parseFingerprintNumberRange(digits string) (int, bool) {
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" || len(digits) > 3 {
+		return 0, false
+	}
+	v, _ := strconv.Atoi(digits)
+	return v, v >= 1 && v <= 355
+}
+
+func containsUnicodeLetter(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// fingerprintStreamNumberScanner incrementally tracks the longest valid 1..355
+// number run across committed stream text in O(N) total time without regex allocations.
+type fingerprintStreamNumberScanner struct {
+	bestLen     int
+	currentLen  int
+	previousEnd int
+	scannedTo   int
+}
+
+func newFingerprintStreamNumberScanner(_ int) fingerprintStreamNumberScanner {
+	return fingerprintStreamNumberScanner{}
+}
+
+func (p *fingerprintStreamNumberScanner) advance(committed string) int {
+	for i := p.scannedTo; i < len(committed); {
+		if !isFingerprintASCIIDigit(committed[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(committed) && isFingerprintASCIIDigit(committed[i]) {
+			i++
+		}
+		if p.currentLen > 0 && containsUnicodeLetter(committed[p.previousEnd:start]) {
+			if p.currentLen > p.bestLen {
+				p.bestLen = p.currentLen
+			}
+			p.currentLen = 0
+		}
+		if _, ok := parseFingerprintNumberRange(committed[start:i]); ok {
+			p.currentLen++
+		}
+		p.previousEnd = i
+	}
+	p.scannedTo = len(committed)
+	return max(p.bestLen, p.currentLen)
 }
 
 func isFingerprintRetryable(err error) bool {

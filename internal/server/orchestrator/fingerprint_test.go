@@ -21,6 +21,9 @@ import (
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 
+	"github.com/looplj/axonhub/internal/ent"
+	"github.com/looplj/axonhub/internal/server/biz"
+	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/httpclient"
 )
 
@@ -204,3 +207,75 @@ func TestFingerprintOrchestrator_RateLimitSerialRetryAndPermanentError(t *testin
 		require.Nil(t, res.Analysis)
 	})
 }
+
+func TestFingerprintStreamNumberScanner_IncrementalEquivalenceAndMixedChannels(t *testing.T) {
+	// Verify incremental stream scanner matches lmfpd.ParseNumbers across split digits,
+	// out-of-range numbers (0, 999), and letter-broken runs.
+	chunks := []string{
+		"Sure! Here are numbers: 10 20 30 break ",
+		"1", "2", " 0 999 4", "5, 67\n89 ",
+		"120 200 355 356 ",
+	}
+	scanner := newFingerprintStreamNumberScanner(100)
+	var raw strings.Builder
+	for _, part := range chunks {
+		raw.WriteString(part)
+		committed := trimTrailingASCIIDigits(raw.String())
+		got := scanner.advance(committed)
+		want := len(lmfpd.ParseNumbers(committed))
+		require.Equal(t, want, got, "mismatch at committed=%q", committed)
+	}
+
+	// Verify preferredFingerprintChannelID pins gateway candidates consistently across samples.
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	tracker := newWeightAdaptiveTestTracker(&now)
+	lb := buildWeightAdaptiveTestLB(tracker, nil)
+	ch1 := &ChannelModelsCandidate{Channel: &biz.Channel{Channel: &ent.Channel{ID: 101, Name: "eq-a", OrderingWeight: 50}}}
+	ch2 := &ChannelModelsCandidate{Channel: &biz.Channel{Channel: &ent.Channel{ID: 102, Name: "eq-b", OrderingWeight: 50}}}
+	ch3 := &ChannelModelsCandidate{Channel: &biz.Channel{Channel: &ent.Channel{ID: 103, Name: "eq-c", OrderingWeight: 50}}}
+	policy := &biz.RetryPolicy{
+		Enabled:              true,
+		MaxChannelRetries:    2,
+		LoadBalancerStrategy: biz.LoadBalancerStrategyWeightAdaptive,
+	}
+	selector := WithLoadBalancedSelector(
+		&staticChannelSelector{candidates: []*ChannelModelsCandidate{ch1, ch2, ch3}},
+		lb,
+		policy,
+	)
+	pinnedCtx := withPreferredFingerprintChannelID(context.Background(), 102)
+	for range 20 {
+		selected, err := selector.Select(pinnedCtx, &llm.Request{Model: "gpt-5"})
+		require.NoError(t, err)
+		require.Equal(t, 102, selected[0].Channel.ID, "gateway fingerprint pin must keep target channel at slot 0")
+	}
+
+	// Verify MixedChannelsWarning triggers when valid samples come from distinct Route.ChannelIDs.
+	orch := NewFingerprintOrchestrator(nil, nil)
+	orch.loadFn = func(context.Context) (FingerprintDetector, error) { return stubDetector{}, nil }
+	orch.challengesFn = func(int) ([]lmfpd.Challenge, error) {
+		return []lmfpd.Challenge{
+			{ID: "c1", ExpectedCount: 90, Prompt: "0"},
+			{ID: "c2", ExpectedCount: 90, Prompt: "1"},
+			{ID: "c3", ExpectedCount: 90, Prompt: "2"},
+		}, nil
+	}
+	var seq atomic.Int32
+	orch.runnerFn = func(_ context.Context, _ *httpclient.Request) (ChatCompletionResult, error) {
+		n := int(seq.Add(1))
+		body, _ := json.Marshal(map[string]any{
+			"choices": []any{map[string]any{
+				"index": 0, "message": map[string]any{"content": numSeq(10, 95)}, "finish_reason": "stop",
+			}},
+		})
+		return ChatCompletionResult{
+			Route:          ResponseRoute{ChannelID: 100 + (n % 2)},
+			ChatCompletion: &httpclient.Response{StatusCode: 200, Body: body},
+		}, nil
+	}
+	res, err := orch.Detect(context.Background(), FingerprintRequest{Model: "m", Parallel: 1}, nil)
+	require.NoError(t, err)
+	require.True(t, res.MixedChannelsWarning)
+	require.NotZero(t, res.Samples[0].ChannelID)
+}
+

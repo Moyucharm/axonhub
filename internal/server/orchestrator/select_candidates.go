@@ -6,11 +6,44 @@ import (
 
 	"github.com/samber/lo"
 
+	"github.com/looplj/axonhub/internal/ent"
 	"github.com/looplj/axonhub/internal/log"
 	"github.com/looplj/axonhub/internal/server/biz"
 	"github.com/looplj/axonhub/llm"
 	"github.com/looplj/axonhub/llm/pipeline"
 )
+
+// applyAPIKeyProfileSelectors narrows selector candidates by active project-level
+// and key-level API key profiles when an API key is present.
+func applyAPIKeyProfileSelectors(selector CandidateSelector, apiKey *ent.APIKey) CandidateSelector {
+	if apiKey == nil {
+		return selector
+	}
+
+	if project := apiKey.Edges.Project; project != nil {
+		if projectProfile := project.GetActiveProfile(); projectProfile != nil {
+			if len(projectProfile.ChannelIDs) > 0 {
+				selector = WithSelectedChannelsSelector(selector, projectProfile.ChannelIDs)
+			}
+
+			if len(projectProfile.ChannelTags) > 0 {
+				selector = WithChannelTagsFilterSelector(selector, projectProfile.ChannelTags, projectProfile.ChannelTagsMatchMode)
+			}
+		}
+	}
+
+	if profile := apiKey.GetActiveProfile(); profile != nil {
+		if len(profile.ChannelIDs) > 0 {
+			selector = WithSelectedChannelsSelector(selector, profile.ChannelIDs)
+		}
+
+		if len(profile.ChannelTags) > 0 {
+			selector = WithChannelTagsFilterSelector(selector, profile.ChannelTags, profile.ChannelTagsMatchMode)
+		}
+	}
+
+	return selector
+}
 
 // selectCandidates creates a middleware that selects available channel model candidates for the model.
 // This is the second step in the inbound pipeline, moved from outbound transformer.
@@ -25,31 +58,7 @@ func selectCandidates(inbound *PersistentInboundTransformer, quotaProvider Provi
 		selector := inbound.state.CandidateSelector
 		_, isSpecifiedChannel := selector.(*SpecifiedChannelSelector)
 
-		// Project-level profile filtering (upper boundary)
-		if inbound.state.APIKey != nil {
-			if project := inbound.state.APIKey.Edges.Project; project != nil {
-				if projectProfile := project.GetActiveProfile(); projectProfile != nil {
-					if len(projectProfile.ChannelIDs) > 0 {
-						selector = WithSelectedChannelsSelector(selector, projectProfile.ChannelIDs)
-					}
-
-					if len(projectProfile.ChannelTags) > 0 {
-						selector = WithChannelTagsFilterSelector(selector, projectProfile.ChannelTags, projectProfile.ChannelTagsMatchMode)
-					}
-				}
-			}
-		}
-
-		// Key-level profile filtering (narrows further within project scope)
-		if profile := inbound.state.APIKey.GetActiveProfile(); profile != nil {
-			if len(profile.ChannelIDs) > 0 {
-				selector = WithSelectedChannelsSelector(selector, profile.ChannelIDs)
-			}
-
-			if len(profile.ChannelTags) > 0 {
-				selector = WithChannelTagsFilterSelector(selector, profile.ChannelTags, profile.ChannelTagsMatchMode)
-			}
-		}
+		selector = applyAPIKeyProfileSelectors(selector, inbound.state.APIKey)
 
 		// Apply Google native tools filter (only for Gemini native API format)
 		if llmRequest.APIFormat == llm.APIFormatGeminiContents {

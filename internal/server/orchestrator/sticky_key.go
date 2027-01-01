@@ -9,6 +9,7 @@
 //   .agents/rules/cache-compat.md
 // 注意事项:
 //   纯文本 Content 与单段 text 类型 MultipleContent 统一按 text 分段哈希，并忽略 CacheControl，避免客户端续轮添加缓存断点导致指纹漂移。
+//   单段内容先截断至固定前缀上限再写入长度帧，避免超长系统提示词尾部动态追加状态导致多轮粘性失效。
 //   仅在出现首个 user 消息后才产出前缀指纹，避免系统提示词单独调用或非对话请求互相串粘。
 
 package orchestrator
@@ -199,12 +200,11 @@ func writeStickyContentPart(h hash.Hash, part llm.MessageContentPart) {
 }
 
 func writeStickyUnit(h hash.Hash, s string) {
-	_, _ = h.Write([]byte(strconv.Itoa(len(s))))
-	_, _ = h.Write([]byte{':'})
-
 	if len(s) > stickyAnchorMaxBytesPerUnit {
 		s = s[:stickyAnchorMaxBytesPerUnit]
 	}
 
+	_, _ = h.Write([]byte(strconv.Itoa(len(s))))
+	_, _ = h.Write([]byte{':'})
 	_, _ = h.Write([]byte(s))
 }

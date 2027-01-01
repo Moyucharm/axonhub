@@ -2516,3 +2516,68 @@ func TestWeightAdaptive_StatefulResponsesContinuationDoesNotSkipOrClaimProbe(t *
 	_, err = mwComplete.OnOutboundRawRequest(ctx, &httpclient.Request{})
 	require.ErrorIs(t, err, errSkipModelByWeightAdaptiveProbe)
 }
+
+func TestWeightAdaptive_LazyPruneExpiredEntriesAndMultiPriorityDebugSort(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	tracker := newWeightAdaptiveTestTracker(&now)
+	tracker.pruneThreshold = 3
+	tracker.pruneInterval = time.Minute
+
+	// Populate transient wildcard model entries on channel 1.
+	tracker.RecordFailure(ctx, 1, "dyn-model-a", false, 0)
+	tracker.RecordFailure(ctx, 1, "dyn-model-b", false, 0)
+	tracker.RecordFailure(ctx, 1, "dyn-model-c", false, 0)
+	tracker.RecordSuccess(ctx, 1, "dyn-model-c")
+
+	// Entry with a long explicit Retry-After beyond failureStatsTTL must not be pruned while still cooling.
+	tracker.RecordFailure(ctx, 1, "dyn-model-long-retry", false, 45*time.Minute)
+
+	// Advance past failureStatsTTL (30m) + pruneInterval, while dyn-model-long-retry still has ~14m remaining.
+	now = now.Add(31 * time.Minute)
+	tracker.RecordFailure(ctx, 2, "fresh-model", false, 0)
+
+	tracker.mu.RLock()
+	_, hasA := tracker.entries[biz.ChannelModelKey{ChannelID: 1, ModelID: "dyn-model-a"}]
+	_, hasB := tracker.entries[biz.ChannelModelKey{ChannelID: 1, ModelID: "dyn-model-b"}]
+	_, hasC := tracker.entries[biz.ChannelModelKey{ChannelID: 1, ModelID: "dyn-model-c"}]
+	_, hasLong := tracker.entries[biz.ChannelModelKey{ChannelID: 1, ModelID: "dyn-model-long-retry"}]
+	_, hasFresh := tracker.entries[biz.ChannelModelKey{ChannelID: 2, ModelID: "fresh-model"}]
+	tracker.mu.RUnlock()
+
+	require.False(t, hasA, "expired failure entry should be lazily evicted")
+	require.False(t, hasB, "expired failure entry should be lazily evicted")
+	require.False(t, hasC, "recovered idle entry past TTL should be lazily evicted")
+	require.True(t, hasLong, "still-cooling long Retry-After entry must be retained")
+	require.True(t, hasFresh, "newly written entry must be retained")
+
+	// Verify multi-priority weight-adaptive debug path exercises strategy debug scoring cleanly.
+	lb := buildWeightAdaptiveTestLB(tracker, nil)
+	lb.debug = true
+	policy := &biz.RetryPolicy{
+		Enabled:              true,
+		MaxChannelRetries:    2,
+		LoadBalancerStrategy: biz.LoadBalancerStrategyWeightAdaptive,
+	}
+	p0Cooling := &ChannelModelsCandidate{
+		Channel:  &biz.Channel{Channel: &ent.Channel{ID: 2, Name: "p0-cooling", OrderingWeight: 100}},
+		Priority: 0,
+		Models:   []biz.ChannelModelEntry{{RequestModel: "fresh-model", ActualModel: "fresh-model"}},
+	}
+	p1Healthy := &ChannelModelsCandidate{
+		Channel:  &biz.Channel{Channel: &ent.Channel{ID: 3, Name: "p1-healthy", OrderingWeight: 50}},
+		Priority: 1,
+		Models:   []biz.ChannelModelEntry{{RequestModel: "fresh-model", ActualModel: "fresh-model"}},
+	}
+	selector := WithLoadBalancedSelector(
+		&staticChannelSelector{candidates: []*ChannelModelsCandidate{p0Cooling, p1Healthy}},
+		lb,
+		policy,
+	)
+	ordered, err := selector.Select(ctx, &llm.Request{Model: "fresh-model"})
+	require.NoError(t, err)
+	require.Len(t, ordered, 2)
+	require.Equal(t, 3, ordered[0].Channel.ID)
+	require.Equal(t, 2, ordered[1].Channel.ID)
+}
+

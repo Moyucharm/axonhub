@@ -10,7 +10,7 @@
 //   .agents/rules/go-general.md
 // 注意事项:
 //   完全独立于渠道探测设置（ChannelSetting.Probe），仅统计 source='api' 且 status IN ('completed','failed') 的终态请求。
-//   每次定时调度同时重算上一窗口并以 (probe_key, timestamp) upsert 更新，补齐跨窗口才进入终态的慢请求与重试请求。
+//   每次定时调度共享一次模型/渠道路由快照，同时重算上一窗口并以事务原子清理该时间点已转移归属的残留 probe_key，防止入口别名后挂双计。
 //   展开路由时包含非 archived 的 disabled/冷却渠道，避免刚自动禁用的渠道在窗口内的失败记录丢失。
 package biz
 
@@ -282,6 +282,66 @@ func (idx *publicModelRouteIndex) attributeRequest(req *modelProbeRequestRow, ex
 	return nil
 }
 
+type modelProbeCollectionSnapshot struct {
+	active       bool
+	publicModels []*ent.Model
+	autoConfig   PublicStatusAutoConfig
+	routeIndex   *publicModelRouteIndex
+}
+
+type modelProbeUpsertRow struct {
+	probeKey              string
+	total                 int
+	success               int
+	avgTokensPerSecond    *float64
+	avgTimeToFirstTokenMs *float64
+}
+
+func (svc *ModelProbeService) prepareCollectionSnapshot(ctx context.Context) (*modelProbeCollectionSnapshot, error) {
+	ctx = ent.NewContext(ctx, svc.db)
+
+	enabledModels, err := svc.db.Model.Query().
+		Where(model.StatusEQ(model.StatusEnabled)).
+		Order(ent.Asc(model.FieldID)).
+		All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query enabled models: %w", err)
+	}
+
+	autoConfig := svc.SystemService.PublicStatusAutoConfigOrDefault(ctx)
+	publicModels := lo.Filter(enabledModels, func(m *ent.Model, _ int) bool {
+		return m != nil && m.Settings.IsPublicAvailabilityEnabled()
+	})
+	if len(publicModels) == 0 && !autoConfig.Enabled {
+		log.Debug(ctx, "No public models or auto discovery enabled for availability probing")
+		return &modelProbeCollectionSnapshot{active: false}, nil
+	}
+
+	// Include non-archived disabled/cooling channels so recently auto-disabled channels still
+	// contribute their failures within the just-finished window.
+	entChannels, err := svc.db.Channel.Query().
+		Where(channel.StatusNEQ(channel.StatusArchived)).
+		All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query channels for model probe: %w", err)
+	}
+
+	wrappedChannels := make([]*Channel, 0, len(entChannels))
+	for _, ch := range entChannels {
+		wrappedChannels = append(wrappedChannels, &Channel{Channel: ch})
+	}
+
+	systemModelSettings := svc.SystemService.ModelSettingsOrDefault(ctx)
+	routeIndex := buildPublicModelRouteIndex(enabledModels, publicModels, wrappedChannels, systemModelSettings)
+
+	return &modelProbeCollectionSnapshot{
+		active:       true,
+		publicModels: publicModels,
+		autoConfig:   autoConfig,
+		routeIndex:   routeIndex,
+	}, nil
+}
+
 func (svc *ModelProbeService) runProbe(ctx context.Context) {
 	// Collect passively on a fixed 5-minute UTC cadence, completely decoupled from ChannelSetting.Probe.
 	interval := modelProbeCollectionInterval
@@ -313,12 +373,24 @@ func (svc *ModelProbeService) runProbe(ctx context.Context) {
 		svc.mu.Unlock()
 	}()
 
+	snapshot, err := svc.prepareCollectionSnapshot(ctx)
+	if err != nil {
+		log.Error(ctx, "Failed to prepare model probe collection snapshot",
+			log.Int64("timestamp", timestamp),
+			log.Cause(err),
+		)
+		return
+	}
+	if !snapshot.active {
+		return
+	}
+
 	// Recompute the previous window first so slow streaming or retried requests that
 	// crossed the boundary into terminal state after the previous tick are backfilled.
 	// A failure here must not block collecting the current window.
 	prevEnd := alignedTime.Add(-interval)
 	prevStart := prevEnd.Add(-interval)
-	prevErr := svc.collectWindow(ctx, prevStart, prevEnd)
+	prevErr := svc.collectWindowWithSnapshot(ctx, snapshot, prevStart, prevEnd)
 	if prevErr != nil {
 		log.Error(ctx, "Failed to recompute previous model probe window",
 			log.Int64("timestamp", prevEnd.Unix()),
@@ -327,7 +399,7 @@ func (svc *ModelProbeService) runProbe(ctx context.Context) {
 	}
 
 	currStart := alignedTime.Add(-interval)
-	if err := svc.collectWindow(ctx, currStart, alignedTime); err != nil {
+	if err := svc.collectWindowWithSnapshot(ctx, snapshot, currStart, alignedTime); err != nil {
 		log.Error(ctx, "Failed to collect current model probe window",
 			log.Int64("timestamp", timestamp),
 			log.Cause(err),
@@ -344,43 +416,39 @@ func (svc *ModelProbeService) runProbe(ctx context.Context) {
 
 // collectWindow computes and upserts model availability probes for [startTime, endTime) aligned at endTime.
 func (svc *ModelProbeService) collectWindow(ctx context.Context, startTime, endTime time.Time) error {
-	ctx = ent.NewContext(ctx, svc.db)
-	timestamp := endTime.UTC().Unix()
-
-	enabledModels, err := svc.db.Model.Query().
-		Where(model.StatusEQ(model.StatusEnabled)).
-		Order(ent.Asc(model.FieldID)).
-		All(ctx)
+	snapshot, err := svc.prepareCollectionSnapshot(ctx)
 	if err != nil {
-		return fmt.Errorf("query enabled models: %w", err)
+		return err
 	}
+	return svc.collectWindowWithSnapshot(ctx, snapshot, startTime, endTime)
+}
 
-	autoConfig := svc.SystemService.PublicStatusAutoConfigOrDefault(ctx)
+func (svc *ModelProbeService) clearWindowProbes(ctx context.Context, timestamp int64) error {
+	deleted, err := svc.entFromContext(ctx).ModelProbe.Delete().
+		Where(modelprobe.TimestampEQ(timestamp)).
+		Exec(ctx)
+	if err != nil {
+		return fmt.Errorf("clear stale model probes: %w", err)
+	}
+	if deleted > 0 {
+		svc.InvalidatePublicCache()
+	}
+	return nil
+}
 
-	publicModels := lo.Filter(enabledModels, func(m *ent.Model, _ int) bool {
-		return m != nil && m.Settings.IsPublicAvailabilityEnabled()
-	})
-	if len(publicModels) == 0 && !autoConfig.Enabled {
-		log.Debug(ctx, "No public models or auto discovery enabled for availability probing")
+func (svc *ModelProbeService) collectWindowWithSnapshot(
+	ctx context.Context,
+	snapshot *modelProbeCollectionSnapshot,
+	startTime, endTime time.Time,
+) error {
+	if snapshot == nil || !snapshot.active {
 		return nil
 	}
 
-	// Include non-archived disabled/cooling channels so recently auto-disabled channels still
-	// contribute their failures within the just-finished window.
-	entChannels, err := svc.db.Channel.Query().
-		Where(channel.StatusNEQ(channel.StatusArchived)).
-		All(ctx)
-	if err != nil {
-		return fmt.Errorf("query channels for model probe: %w", err)
-	}
-
-	wrappedChannels := make([]*Channel, 0, len(entChannels))
-	for _, ch := range entChannels {
-		wrappedChannels = append(wrappedChannels, &Channel{Channel: ch})
-	}
-
-	systemModelSettings := svc.SystemService.ModelSettingsOrDefault(ctx)
-	routeIndex := buildPublicModelRouteIndex(enabledModels, publicModels, wrappedChannels, systemModelSettings)
+	ctx = ent.NewContext(ctx, svc.db)
+	timestamp := endTime.UTC().Unix()
+	routeIndex := snapshot.routeIndex
+	autoConfig := snapshot.autoConfig
 
 	requestRows, err := svc.queryWindowRequests(ctx, startTime.UTC(), endTime.UTC())
 	if err != nil {
@@ -390,7 +458,7 @@ func (svc *ModelProbeService) collectWindow(ctx context.Context, startTime, endT
 		log.Debug(ctx, "No completed/failed API requests in model probe window",
 			log.Int64("timestamp", timestamp),
 		)
-		return nil
+		return svc.clearWindowProbes(ctx, timestamp)
 	}
 
 	var execsByRequestID map[int][]modelProbeExecutionRow
@@ -408,10 +476,36 @@ func (svc *ModelProbeService) collectWindow(ctx context.Context, startTime, endT
 		}
 	}
 
-	accumulators := make(map[string]*modelProbeAccumulator, len(publicModels))
+	attributedKeys := make([][]string, len(requestRows))
+	completedAttributedIDs := make([]int, 0)
 	for i := range requestRows {
 		req := &requestRows[i]
 		targetKeys := routeIndex.attributeRequest(req, execsByRequestID[req.id], autoConfig.Enabled)
+		attributedKeys[i] = targetKeys
+		if len(targetKeys) > 0 && req.status == "completed" {
+			completedAttributedIDs = append(completedAttributedIDs, req.id)
+		}
+	}
+
+	if len(completedAttributedIDs) > 0 {
+		tokensByRequestID, err := svc.queryRequestCompletionTokens(ctx, completedAttributedIDs)
+		if err != nil {
+			return err
+		}
+		for i := range requestRows {
+			if tokens, ok := tokensByRequestID[requestRows[i].id]; ok {
+				requestRows[i].completionTokens = tokens
+			}
+		}
+	}
+
+	accumulators := make(map[string]*modelProbeAccumulator, len(snapshot.publicModels))
+	for i := range requestRows {
+		targetKeys := attributedKeys[i]
+		if len(targetKeys) == 0 {
+			continue
+		}
+		req := &requestRows[i]
 		for _, probeKey := range targetKeys {
 			acc := accumulators[probeKey]
 			if acc == nil {
@@ -426,43 +520,72 @@ func (svc *ModelProbeService) collectWindow(ctx context.Context, startTime, endT
 		log.Debug(ctx, "No requests attributed to public models in window",
 			log.Int64("timestamp", timestamp),
 		)
-		return nil
+		return svc.clearWindowProbes(ctx, timestamp)
 	}
 
 	selectedKeys := selectProbeKeysForUpsert(accumulators, autoConfig.AliasRedirects)
-	probes := make([]*ent.ModelProbeCreate, 0, len(selectedKeys))
+	upsertRows := make([]modelProbeUpsertRow, 0, len(selectedKeys))
+	persistedKeys := make([]string, 0, len(selectedKeys))
 	for _, probeKey := range selectedKeys {
 		acc := accumulators[probeKey]
 		if acc == nil || acc.total == 0 {
 			continue
 		}
 		stats := acc.toStats()
-		probes = append(probes, svc.db.ModelProbe.Create().
-			SetProbeKey(probeKey).
-			SetTotalRequestCount(stats.total).
-			SetSuccessRequestCount(stats.success).
-			SetNillableAvgTokensPerSecond(stats.avgTokensPerSecond).
-			SetNillableAvgTimeToFirstTokenMs(stats.avgTimeToFirstTokenMs).
-			SetTimestamp(timestamp),
-		)
+		persistedKeys = append(persistedKeys, probeKey)
+		upsertRows = append(upsertRows, modelProbeUpsertRow{
+			probeKey:              probeKey,
+			total:                 stats.total,
+			success:               stats.success,
+			avgTokensPerSecond:    stats.avgTokensPerSecond,
+			avgTimeToFirstTokenMs: stats.avgTimeToFirstTokenMs,
+		})
 	}
 
-	if len(probes) == 0 {
+	if len(upsertRows) == 0 {
+		return svc.clearWindowProbes(ctx, timestamp)
+	}
+
+	err = svc.RunInTransaction(ctx, func(txCtx context.Context) error {
+		txDB := svc.entFromContext(txCtx)
+		if _, delErr := txDB.ModelProbe.Delete().
+			Where(
+				modelprobe.TimestampEQ(timestamp),
+				modelprobe.ProbeKeyNotIn(persistedKeys...),
+			).
+			Exec(txCtx); delErr != nil {
+			return fmt.Errorf("delete stale model probes: %w", delErr)
+		}
+
+		probes := make([]*ent.ModelProbeCreate, 0, len(upsertRows))
+		for _, row := range upsertRows {
+			probes = append(probes, txDB.ModelProbe.Create().
+				SetProbeKey(row.probeKey).
+				SetTotalRequestCount(row.total).
+				SetSuccessRequestCount(row.success).
+				SetNillableAvgTokensPerSecond(row.avgTokensPerSecond).
+				SetNillableAvgTimeToFirstTokenMs(row.avgTimeToFirstTokenMs).
+				SetTimestamp(timestamp),
+			)
+		}
+
+		upsertErr := txDB.ModelProbe.CreateBulk(probes...).
+			OnConflictColumns(modelprobe.FieldProbeKey, modelprobe.FieldTimestamp).
+			UpdateNewValues().
+			Exec(txCtx)
+		if upsertErr != nil && !errors.Is(upsertErr, sql.ErrNoRows) {
+			return fmt.Errorf("upsert model probes: %w", upsertErr)
+		}
 		return nil
-	}
-
-	err = svc.db.ModelProbe.CreateBulk(probes...).
-		OnConflictColumns(modelprobe.FieldProbeKey, modelprobe.FieldTimestamp).
-		UpdateNewValues().
-		Exec(ctx)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("upsert model probes: %w", err)
+	})
+	if err != nil {
+		return err
 	}
 
 	svc.InvalidatePublicCache()
 
 	log.Debug(ctx, "Model probe completed",
-		log.Int("models_probed", len(probes)),
+		log.Int("models_probed", len(upsertRows)),
 		log.Int64("timestamp", timestamp),
 	)
 	return nil
@@ -524,12 +647,9 @@ func (svc *ModelProbeService) queryWindowRequests(ctx context.Context, startUTC,
 		return nil, fmt.Errorf("failed to get underlying SQL driver")
 	}
 
-	useDollar := sqlDB.Dialect() == dialect.Postgres
 	p1, p2 := "?", "?"
-	args := []any{startUTC, startUTC, endUTC}
-	if useDollar {
+	if sqlDB.Dialect() == dialect.Postgres {
 		p1, p2 = "$1", "$2"
-		args = []any{startUTC, endUTC}
 	}
 
 	query := fmt.Sprintf(`
@@ -540,23 +660,14 @@ SELECT
     r.status,
     r.stream,
     r.metrics_latency_ms,
-    r.metrics_first_token_latency_ms,
-    COALESCE(ul.total_completion_tokens, 0) AS completion_tokens
+    r.metrics_first_token_latency_ms
 FROM requests r
-LEFT JOIN (
-    SELECT
-        request_id,
-        SUM(COALESCE(completion_tokens, 0)) AS total_completion_tokens
-    FROM usage_logs
-    WHERE created_at >= %s
-    GROUP BY request_id
-) ul ON r.status = 'completed' AND r.id = ul.request_id
 WHERE r.created_at >= %s
     AND r.created_at < %s
     AND r.source = 'api'
-    AND r.status IN ('completed', 'failed')`, p1, p1, p2)
+    AND r.status IN ('completed', 'failed')`, p1, p2)
 
-	rows, err := sqlDB.DB().QueryContext(ctx, query, args...)
+	rows, err := sqlDB.DB().QueryContext(ctx, query, startUTC, endUTC)
 	if err != nil {
 		return nil, fmt.Errorf("query model probe requests: %w", err)
 	}
@@ -577,7 +688,6 @@ WHERE r.created_at >= %s
 			&row.stream,
 			&latencyMs,
 			&ttftMs,
-			&row.completionTokens,
 		); err != nil {
 			return nil, fmt.Errorf("scan model probe request: %w", err)
 		}
@@ -593,6 +703,70 @@ WHERE r.created_at >= %s
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate model probe requests: %w", err)
+	}
+
+	return result, nil
+}
+
+// queryRequestCompletionTokens sums completion_tokens via the usage_logs_by_request_id index
+// only for attributed completed requests, preserving cross-window slow stream logs without
+// unbounded timestamp range aggregations.
+func (svc *ModelProbeService) queryRequestCompletionTokens(ctx context.Context, requestIDs []int) (map[int]int64, error) {
+	result := make(map[int]int64, len(requestIDs))
+	if len(requestIDs) == 0 {
+		return result, nil
+	}
+
+	sqlDB, ok := unwrapSQLQueryDriver(svc.db.Driver())
+	if !ok {
+		return nil, fmt.Errorf("failed to get underlying SQL driver")
+	}
+	useDollar := sqlDB.Dialect() == dialect.Postgres
+
+	for start := 0; start < len(requestIDs); start += executionQueryBatchSize {
+		end := min(start+executionQueryBatchSize, len(requestIDs))
+		batch := requestIDs[start:end]
+
+		placeholders := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			if useDollar {
+				placeholders[i] = fmt.Sprintf("$%d", i+1)
+			} else {
+				placeholders[i] = "?"
+			}
+			args[i] = id
+		}
+
+		query := fmt.Sprintf(`
+SELECT
+    request_id,
+    SUM(COALESCE(completion_tokens, 0)) AS total_completion_tokens
+FROM usage_logs
+WHERE request_id IN (%s)
+GROUP BY request_id`, strings.Join(placeholders, ","))
+
+		rows, err := sqlDB.DB().QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("query completion tokens for model probe: %w", err)
+		}
+
+		for rows.Next() {
+			var (
+				reqID  int
+				tokens int64
+			)
+			if err := rows.Scan(&reqID, &tokens); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan completion tokens for model probe: %w", err)
+			}
+			result[reqID] = tokens
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("iterate completion tokens for model probe: %w", err)
+		}
+		_ = rows.Close()
 	}
 
 	return result, nil

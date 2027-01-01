@@ -203,6 +203,15 @@ func (s *ModelCacheService) Stop() {
 	s.cache.Stop()
 }
 
+// PublishedGeneration returns the monotonic generation counter bumped whenever
+// local model mutations commit or incremental refreshes update model metadata.
+func (s *ModelCacheService) PublishedGeneration() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.aliasPublishedGen.Load()
+}
+
 func (s *ModelCacheService) loadOne(ctx context.Context, key string) (*ent.Model, error) {
 	return authz.RunAsHost(ctx, s.db, "model-cache-load", func(ctx context.Context) (*ent.Model, error) {
 		item, err := s.db.Model.Query().Where(model.ModelID(key)).First(ctx)

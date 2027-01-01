@@ -14,10 +14,13 @@ package biz
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"entgo.io/ent/dialect"
@@ -61,6 +64,23 @@ func NewModelService(params ModelServiceParams) *ModelService {
 	}
 }
 
+const (
+	enabledModelListCacheTTL        = 30 * time.Second
+	enabledModelListCacheMaxEntries = 32
+)
+
+type enabledModelListCacheKey struct {
+	channelCacheVersion int64
+	channelScopeHash    uint64
+	modelCacheGen       uint64
+	settingsSig         uint64
+}
+
+type enabledModelListCacheEntry struct {
+	facades  []ModelFacade
+	cachedAt time.Time
+}
+
 type ModelService struct {
 	*AbstractService
 
@@ -69,6 +89,9 @@ type ModelService struct {
 
 	channelService *ChannelService
 	systemService  *SystemService
+
+	listCacheMu sync.RWMutex
+	listCache   map[enabledModelListCacheKey]enabledModelListCacheEntry
 }
 
 // validateModelSettings validates regex patterns in model settings.
@@ -1095,77 +1118,179 @@ func (svc *ModelService) ListEnabledModels(ctx context.Context) ([]ModelFacade, 
 		allowedModelIDs = profile.ModelIDs
 	}
 
+	client := svc.entFromContext(ctx)
+	if err := model.Policy.EvalQuery(ctx, client.Model.Query()); err != nil {
+		return nil, err
+	}
+
+	settings := svc.modelSettingsOrDefault(ctx)
+	canUseCache := svc.modelCache != nil && ent.TxFromContext(ctx) == nil && client == svc.db
+	var cacheKey enabledModelListCacheKey
+	if canUseCache {
+		cacheKey = enabledModelListCacheKey{
+			channelCacheVersion: svc.channelService.GetCacheVersion(),
+			channelScopeHash:    hashChannelScopeForModelList(channels),
+			modelCacheGen:       svc.modelCache.PublishedGeneration(),
+			settingsSig:         hashSystemModelSettingsForList(settings),
+		}
+		if cached, ok := svc.getCachedEnabledModelList(cacheKey, time.Now()); ok {
+			return filterAndCloneModelFacades(cached, allowedModelIDs), nil
+		}
+	}
+
 	// Query configured Model entities (used in both modes)
-	configuredModels, suppressedIDs, err := svc.queryConfiguredModelFacades(ctx, allowedModelIDs, channels)
+	configuredModels, suppressedIDs, err := svc.queryConfiguredModelFacadesWithSettings(ctx, channels, settings)
 	if err != nil {
 		return nil, err
 	}
 
-	settings := svc.systemService.ModelSettingsOrDefault(ctx)
+	var allModels []ModelFacade
 	if !settings.QueryAllChannelModels {
-		return configuredModels, nil
-	}
+		allModels = configuredModels
+	} else {
+		// QueryAllChannelModels=true: merge configured models (higher priority) with channel models
+		var (
+			models    = configuredModels
+			modelSet  = make(map[string]bool, len(configuredModels)+len(suppressedIDs))
+			blacklist = settings.ModelBlacklistRegex
+		)
 
-	// QueryAllChannelModels=true: merge configured models (higher priority) with channel models
-	var (
-		models    = configuredModels
-		modelSet  = make(map[string]bool, len(configuredModels)+len(suppressedIDs))
-		blacklist = settings.ModelBlacklistRegex
-	)
-
-	for _, m := range configuredModels {
-		modelSet[m.ID] = true
-	}
-	// Hidden configured IDs must not reappear as channel-derived facades.
-	// Routing still binds those IDs to the configured associations.
-	for id := range suppressedIDs {
-		modelSet[id] = true
-	}
-
-	for _, ch := range channels {
-		entries := ch.GetModelEntries()
-
-		for requestModel := range entries {
-			if modelSet[requestModel] {
-				continue
-			}
-
-			// Channel-derived models matching the blacklist regex are excluded.
-			// Configured Model entities above are not affected. Cache the decision
-			// in modelSet so the same model ID coming from another channel skips
-			// the regex match.
-			if blacklist != "" && xregexp.MatchString(blacklist, requestModel) {
-				modelSet[requestModel] = true
-				continue
-			}
-
-			modelSet[requestModel] = true
-
-			models = append(models, ModelFacade{
-				ID:          requestModel,
-				DisplayName: requestModel,
-				CreatedAt:   ch.CreatedAt,
-				Created:     ch.CreatedAt.Unix(),
-				OwnedBy:     ch.Channel.Type.String(),
-			})
+		for _, m := range configuredModels {
+			modelSet[m.ID] = true
 		}
+		// Hidden configured IDs must not reappear as channel-derived facades.
+		// Routing still binds those IDs to the configured associations.
+		for id := range suppressedIDs {
+			modelSet[id] = true
+		}
+
+		for _, ch := range channels {
+			entries := ch.GetModelEntries()
+
+			for requestModel := range entries {
+				if modelSet[requestModel] {
+					continue
+				}
+
+				// Channel-derived models matching the blacklist regex are excluded.
+				// Configured Model entities above are not affected. Cache the decision
+				// in modelSet so the same model ID coming from another channel skips
+				// the regex match.
+				if blacklist != "" && xregexp.MatchString(blacklist, requestModel) {
+					modelSet[requestModel] = true
+					continue
+				}
+
+				modelSet[requestModel] = true
+
+				models = append(models, ModelFacade{
+					ID:          requestModel,
+					DisplayName: requestModel,
+					CreatedAt:   ch.CreatedAt,
+					Created:     ch.CreatedAt.Unix(),
+					OwnedBy:     ch.Channel.Type.String(),
+				})
+			}
+		}
+		allModels = models
 	}
 
-	// Apply model filtering from key profile
-	if len(allowedModelIDs) > 0 {
-		models = lo.Filter(models, func(m ModelFacade, _ int) bool {
-			return lo.Contains(allowedModelIDs, m.ID)
-		})
+	if canUseCache {
+		svc.storeCachedEnabledModelList(cacheKey, allModels, time.Now())
 	}
 
-	return models, nil
+	return filterAndCloneModelFacades(allModels, allowedModelIDs), nil
 }
 
-// queryConfiguredModelFacades queries enabled Model entities and returns them as ModelFacades
-// filtered by allowed model IDs and channel associations.
+func (svc *ModelService) getCachedEnabledModelList(key enabledModelListCacheKey, now time.Time) ([]ModelFacade, bool) {
+	svc.listCacheMu.RLock()
+	defer svc.listCacheMu.RUnlock()
+	if svc.listCache == nil {
+		return nil, false
+	}
+	entry, ok := svc.listCache[key]
+	if !ok || now.Sub(entry.cachedAt) >= enabledModelListCacheTTL {
+		return nil, false
+	}
+	return entry.facades, true
+}
+
+func (svc *ModelService) storeCachedEnabledModelList(key enabledModelListCacheKey, facades []ModelFacade, now time.Time) {
+	snapshot := slices.Clone(facades)
+	svc.listCacheMu.Lock()
+	defer svc.listCacheMu.Unlock()
+	if svc.listCache == nil {
+		svc.listCache = make(map[enabledModelListCacheKey]enabledModelListCacheEntry, 4)
+	} else if len(svc.listCache) >= enabledModelListCacheMaxEntries {
+		for k, v := range svc.listCache {
+			if now.Sub(v.cachedAt) >= enabledModelListCacheTTL {
+				delete(svc.listCache, k)
+			}
+		}
+		if len(svc.listCache) >= enabledModelListCacheMaxEntries {
+			clear(svc.listCache)
+		}
+	}
+	svc.listCache[key] = enabledModelListCacheEntry{
+		facades:  snapshot,
+		cachedAt: now,
+	}
+}
+
+func filterAndCloneModelFacades(facades []ModelFacade, allowedModelIDs []string) []ModelFacade {
+	if len(allowedModelIDs) == 0 {
+		return slices.Clone(facades)
+	}
+	allowedSet := make(map[string]struct{}, len(allowedModelIDs))
+	for _, id := range allowedModelIDs {
+		allowedSet[id] = struct{}{}
+	}
+	filtered := make([]ModelFacade, 0, min(len(facades), len(allowedSet)))
+	for _, m := range facades {
+		if _, ok := allowedSet[m.ID]; ok {
+			filtered = append(filtered, m)
+		}
+	}
+	return filtered
+}
+
+func hashChannelScopeForModelList(channels []*Channel) uint64 {
+	h := fnv.New64a()
+	var buf [16]byte
+	binary.LittleEndian.PutUint64(buf[:8], uint64(len(channels)))
+	_, _ = h.Write(buf[:8])
+	for _, ch := range channels {
+		if ch == nil || ch.Channel == nil {
+			continue
+		}
+		binary.LittleEndian.PutUint64(buf[:8], uint64(ch.ID))
+		binary.LittleEndian.PutUint64(buf[8:], uint64(ch.UpdatedAt.UnixNano()))
+		_, _ = h.Write(buf[:])
+	}
+	return h.Sum64()
+}
+
+func hashSystemModelSettingsForList(settings *SystemModelSettings) uint64 {
+	h := fnv.New64a()
+	if settings == nil {
+		return h.Sum64()
+	}
+	raw, err := json.Marshal(settings)
+	if err == nil {
+		_, _ = h.Write(raw)
+	}
+	return h.Sum64()
+}
+
+// queryConfiguredModelFacadesWithSettings queries enabled Model entities and returns them
+// as ModelFacades resolved against the given channel set and system model settings.
 // suppressedIDs are configured model IDs omitted as structurally unroutable; callers that
 // merge channel-derived models must treat them as already seen so they are not resurrected.
-func (svc *ModelService) queryConfiguredModelFacades(ctx context.Context, allowedModelIDs []string, channels []*Channel) ([]ModelFacade, map[string]struct{}, error) {
+func (svc *ModelService) queryConfiguredModelFacadesWithSettings(
+	ctx context.Context,
+	channels []*Channel,
+	systemSettings *SystemModelSettings,
+) ([]ModelFacade, map[string]struct{}, error) {
 	enabledModels, err := svc.entFromContext(ctx).
 		Model.
 		Query().
@@ -1174,14 +1299,6 @@ func (svc *ModelService) queryConfiguredModelFacades(ctx context.Context, allowe
 		All(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to list configured models: %w", err)
-	}
-
-	var allowedSet map[string]struct{}
-	if len(allowedModelIDs) > 0 {
-		allowedSet = make(map[string]struct{}, len(allowedModelIDs))
-		for _, id := range allowedModelIDs {
-			allowedSet[id] = struct{}{}
-		}
 	}
 
 	primaryOwners := make(map[string]int, len(enabledModels))
@@ -1196,22 +1313,12 @@ func (svc *ModelService) queryConfiguredModelFacades(ctx context.Context, allowe
 	var models []ModelFacade
 	seen := make(map[string]struct{}, len(enabledModels))
 	suppressedIDs := make(map[string]struct{})
-	systemSettings := svc.modelSettingsOrDefault(ctx)
+	if systemSettings == nil {
+		systemSettings = svc.modelSettingsOrDefault(ctx)
+	}
 
 	for _, m := range enabledModels {
 		entryIDs := objects.ModelEntryIDs(m.ModelID, m.Settings)
-		if allowedSet != nil {
-			matched := false
-			for _, entryID := range entryIDs {
-				if _, ok := allowedSet[entryID]; ok {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				continue
-			}
-		}
 
 		effectiveAssociations := EffectiveModelAssociations(systemSettings, m)
 		connections := MatchConnections(effectiveAssociations, channels)
@@ -1232,11 +1339,6 @@ func (svc *ModelService) queryConfiguredModelFacades(ctx context.Context, allowe
 		for _, entryID := range entryIDs {
 			if ownerID, isPrimary := primaryOwners[entryID]; isPrimary && ownerID != m.ID {
 				continue
-			}
-			if allowedSet != nil {
-				if _, ok := allowedSet[entryID]; !ok {
-					continue
-				}
 			}
 			if _, exists := seen[entryID]; exists {
 				continue

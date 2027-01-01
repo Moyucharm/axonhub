@@ -22,6 +22,8 @@ export interface FingerprintSample {
   count: number;
   expected_count: number;
   response_model?: string;
+  channel_id?: number;
+  channel_name?: string;
   error?: string;
 }
 
@@ -49,6 +51,7 @@ export interface FingerprintResult {
   samples: FingerprintSample[];
   analysis: FingerprintAnalysis | null;
   distribution_warning?: boolean;
+  mixed_channels_warning?: boolean;
   error?: string;
 }
 
