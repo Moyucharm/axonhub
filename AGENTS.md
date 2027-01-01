@@ -55,7 +55,7 @@ This file provides guidance to AI coding assistants when working with code in th
 
 ## Version & Upstream Baseline Convention
 
-This is a personal fork (`自用` branch). The baseline for self-hosted versions is the **latest upstream release (release tag)**, not the `unstable` development branch:
+This is a personal fork (`main` branch, formerly `自用`). The baseline for self-hosted versions is the **latest upstream release (release tag)**, not the `unstable` development branch:
 
 - **Baseline** = the latest upstream release tag (e.g. `v1.0.0-beta7`), code from the release only.
 - **Unreleased upstream code** (commits on `unstable` newer than the latest release) is **ignored** unless the user explicitly asks to track it.

@@ -1,6 +1,6 @@
 # DIFF.md — 自用分支与官方仓库差异记录
 
-> 本文件记录 `自用` 分支相对官方仓库 [looplj/axonhub](https://github.com/looplj/axonhub) 的全部差异，供升级合并、功能回溯与版本管理参考。大功能与小修改均需记录。
+> 本文件记录 `main`（原 `自用`）分支相对官方仓库 [looplj/axonhub](https://github.com/looplj/axonhub) 的全部差异，供升级合并、功能回溯与版本管理参考。大功能与小修改均需记录。
 >
 > **版本基准约定（2026-08-18 定）：自用版本的基准 = 官方最新发行版（release tag），以发行版代码为主；unstable 上未发行的代码忽略，除非用户明确要求。** 详见第 5 节。
 
@@ -8,7 +8,7 @@
 
 | 项目 | 值 |
 |---|---|
-| 本分支 | `自用`（`05de04f9` 整合官方 rc.6，含 `b7219135` 权重优先自适应负载均衡、公开状态页、模型卡多别名与测试场指纹检测） |
+| 本分支 | `main`（原 `自用`；`05de04f9` 整合官方 rc.6，含 `b7219135` 权重优先自适应负载均衡、公开状态页、模型卡多别名与测试场指纹检测） |
 | 官方仓库 | `https://github.com/looplj/axonhub.git` |
 | 对比基准 | 官方发行 tag `v1.0.0-rc.6`（`8f550466`，2026-12-13） |
 | 当前整合基线提交 | `8f550466` fix(llm): accept the data URL base64 token in any case (#3209) |
@@ -73,19 +73,19 @@ git fetch https://github.com/looplj/axonhub.git \
   'refs/tags/v1.0.0-rc.*:refs/tags/upstream/v1.0.0-rc.*'
 
 # 查看本地独有提交（自用增量，相对官方最新发行版）
-git log --oneline upstream/v1.0.0-rc.6..自用
+git log --oneline upstream/v1.0.0-rc.6..main
 
 # 查看官方发行版独有提交（未合并内容）
-git log --oneline 自用..upstream/v1.0.0-rc.6
+git log --oneline main..upstream/v1.0.0-rc.6
 
 # 查看官方 unstable 未发行代码（仅参考，按约定忽略）
 git log --oneline upstream/v1.0.0-rc.6..upstream-tmp/unstable
 
 # 查看文件级差异
-git diff upstream/v1.0.0-rc.6 自用 --stat
+git diff upstream/v1.0.0-rc.6 main --stat
 ```
 
-> 集成未提交时，`自用` 仍指向旧 HEAD；另用 `git diff HEAD` 检查工作树整合内容。只有完成 merge commit 后，上述分支范围才代表本次升级结果。
+> 集成未提交时，`main` 仍指向旧 HEAD；另用 `git diff HEAD` 检查工作树整合内容。只有完成 merge commit 后，上述分支范围才代表本次升级结果。
 
 ## 2. 自用功能增量 — 大功能
 
